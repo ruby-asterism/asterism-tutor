@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.0
+
+- "Make" and "fix it for me" on a document the device sent: the LLM writes only the changes,
+  as `<edit>` blocks (the lines copied from the document in `<old>`, the lines that take their
+  place in `<new>`), and the gem puts them into the document. The device still gets the whole
+  document; what it calls and what it receives are unchanged. A small request on a large app
+  is a small answer (fewer output tokens, less time, no answer cut by `max_tokens`).
+- The edits are applied strictly: every `<old>` is matched against the document as it was sent
+  and must be found there exactly once (whitespace at the end of a line and CRLF do not count;
+  old lines copied with the prompt's line numbers are read without them), and no two edits may
+  share a line. One that does not fit fails the whole answer. The checks (syntax, the device's
+  Ruby, the app class, the `#---fmrb` comment) run on the whole result, as before.
+- An answer whose edits do not fit is asked for again (the request restated, the failing old
+  lines quoted), `edits.retries` times (1); then the whole document is asked for, and it gets at
+  least one answer even when `limits.retries` is used up.
+- A new app (no document, or an empty one) is still written whole, and the LLM may write the
+  whole document in `<code>` when it rewrites most of it. "Hint" and "ask" are unchanged.
+  `edits.enabled = false` asks for the whole document always.
+- The records: `llm`, `check` and `retry` say the form asked for (`form`), `check` the edits and
+  those that did not fit, `edits_fallback` when the whole document is asked for, and `result`'s
+  `used` the edits put in, `edit_fails` and `fallback`.
+- `rules_ja.md` (and the bundle in the gem) tells the LLM about `<edit>`.
+
 ## 0.3.3
 
 - `llm.max_tokens` is 32000 (was 8000) and `llm.timeout_s` 300 (was 120). A "make" answer
