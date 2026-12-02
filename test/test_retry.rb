@@ -104,16 +104,48 @@ class TestRetry < Minitest::Test
     assert(recs(id, "retry").all? { _1["why"] == "cut" })
   end
 
-  def test_answer_without_code_is_asked_again
-    _id, r = run_req("[[nocode_once]] なにか作って")
+  def test_an_empty_code_is_asked_again
+    _id, r = run_req("[[emptycode_once]] なにか作って")
     assert_equal "doc", r["kind"], r.inspect
     again = prompt_of(1)
     assert_includes again, Tutor::Prompt::NO_CODE_RULE
     refute_includes again, "<code> が無い"
   end
 
-  def test_first_request_asks_for_code_always
-    %w[make fix].each { assert_includes Tutor::Prompt::MODE_TEXT[_1], "必ず <code> と </code>" }
+  # A question back (no <code>, no <edit>) is an answer for the device, not
+  # a failed check: no retry.
+  def test_a_question_back_is_an_answer
+    [["make", nil], ["make", DOC], ["fix", DOC]].each do |mode, doc|
+      id, r = run_req("[[nocode_once]] なにか", mode: mode, doc: doc)
+      assert_equal "answer", r["kind"], r.inspect
+      assert_includes r["explain"], "もう少し教えてください"
+      assert_nil r["pieces"]
+      assert_empty recs(id, "retry")
+      assert_equal [true], recs(id, "check").map { _1["ok"] }
+      assert recs(id, "check")[0]["asked_back"]
+      res = recs(id, "result")[0]
+      assert_equal "answer", res["result"]["kind"]
+      assert res["used"]["asked_back"]
+    end
+    turns = @srv.store.talk("d1")
+    refute_includes turns.last[1], "[文書"
+  end
+
+  def test_asked_back_needs_no_tags_and_an_explain
+    pa = ->(t) { Tutor::Prompt.asked_back?(t, Tutor::Prompt.parse(t)) }
+    assert pa.call("<explain>なにを作る?</explain>")
+    assert pa.call("どんなゲームにしたい?")
+    refute pa.call("<explain>作りました</explain>\n<code>\nclass A < FmrbApp")
+    refute pa.call("<explain>x</explain><edit><old>\na\n")
+    refute pa.call("")
+  end
+
+  def test_first_request_asks_for_code_when_the_request_is_clear
+    %w[make fix].each do |m|
+      assert_includes Tutor::Prompt::MODE_TEXT[m], "必ず <code> と </code>"
+      assert_includes Tutor::Prompt::MODE_TEXT[m], "聞き返してよい"
+      assert_includes Tutor::Prompt::EDIT_MODE_TEXT[m], "必ず <edit>"
+    end
   end
 
   def test_retry_after_lookups_keeps_them_and_goes_after_the_results

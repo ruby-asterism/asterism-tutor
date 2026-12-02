@@ -230,6 +230,13 @@ class TestE2E < Minitest::Test
     assert res["used"]["fallback"]
   end
 
+  def test_a_question_back_on_make_reaches_the_device_as_an_answer
+    r = sender("fmruby-aaa001").run(req("make", "[[nocode_once]] なにか"))
+    assert_equal "answer", r["kind"], r.inspect
+    assert_nil r["doc"]
+    assert_includes r["explain"], "もう少し教えてください"
+  end
+
   # --- checks that ask again ---
 
   def test_regexp_is_fixed_by_asking_again

@@ -23,11 +23,14 @@ module Tutor
                 "エラーが付いていれば、エラーの原因に近い行にヒントを入れる。",
       "make" => "使い方: 作る。頼みのとおりのアプリを作り、文書の全体を <code> に書く。<explain> も書く。" \
                 "今の文書があれば、それを元にしてよい。" \
-                "答えには必ず <code> と </code> を書く (質問だけで返さない。頼みがあいまいなら、頼みに一番近い小さなアプリを作り、" \
+                "頼みがはっきりしていれば、答えには必ず <code> と </code> を書く (少しあいまいなら、頼みに一番近い小さなアプリを作り、" \
                 "<explain> で、次にどう頼めばよいかを短く伝える)。" \
+                "頼みがあいまいすぎて、何を作るか決められないときだけは、<code> を書かずに、<explain> で短く聞き返してよい " \
+                "(どう頼めばよいかの例を 1〜2 個添える)。" \
                 "文書の 1 行目から、アプリの設定のコメント (`#---fmrb` から `#---` まで。アプリの名前と Window の大きさ) を必ず置く。",
       "fix" => "使い方: 直してもらう。エラーと頼みに合わせて文書を直し、直した文書の全体を <code> に書く。" \
-               "答えには必ず <code> と </code> を書く (質問だけで返さない)。" \
+               "直す所が分かれば、答えには必ず <code> と </code> を書く。" \
+               "エラーも頼みも手がかりにならず、何を直すか決められないときだけは、<code> を書かずに、<explain> で短く聞き返してよい。" \
                "<explain> に、どこが違っていて、どう直したかを書く。直す必要の無い所は変えない。" \
                "先頭のアプリの設定のコメント (`#---fmrb` から `#---` まで) は端末が読む設定なので、消さずにそのまま残す " \
                "(変えるのは、名前や Window の大きさを変えてと頼まれたときの、その値だけ)。ほかのコメントも、頼まれていなければ消さない。"
@@ -57,12 +60,15 @@ module Tutor
                 "<edit>\n<old>\n    @n = 0\n</old>\n<new>\n    @n = 0\n    @step = 1\n</new>\n</edit>\n".freeze
     EDIT_MODE_TEXT = {
       "make" => "使い方: 作る。頼みのとおりのアプリになるように、今の文書を変える。変える所を <edit> で書き、<explain> も書く。" \
-                "答えには必ず <edit> を書く (質問だけで返さない。頼みがあいまいなら、頼みに一番近い小さな変更をし、" \
+                "頼みがはっきりしていれば、答えには必ず <edit> を書く (少しあいまいなら、頼みに一番近い小さな変更をし、" \
                 "<explain> で、次にどう頼めばよいかを短く伝える)。" \
+                "頼みがあいまいすぎて、何をするか決められないときだけは、<edit> を書かずに、<explain> で短く聞き返してよい " \
+                "(どう頼めばよいかの例を 1〜2 個添える)。" \
                 "文書の 1 行目には、アプリの設定のコメント (`#---fmrb` から `#---` まで。アプリの名前と Window の大きさ) が要る。" \
                 "無ければ <edit> で足す。",
       "fix" => "使い方: 直してもらう。エラーと頼みに合わせて文書を直し、直す所を <edit> で書く。" \
-               "答えには必ず <edit> を書く (質問だけで返さない)。" \
+               "直す所が分かれば、答えには必ず <edit> を書く。" \
+               "エラーも頼みも手がかりにならず、何を直すか決められないときだけは、<edit> を書かずに、<explain> で短く聞き返してよい。" \
                "<explain> に、どこが違っていて、どう直したかを書く。直す必要の無い所は変えない。" \
                "先頭のアプリの設定のコメント (`#---fmrb` から `#---` まで) は端末が読む設定なので、消さない " \
                "(変えるのは、名前や Window の大きさを変えてと頼まれたときの、その値だけ)。ほかのコメントも、頼まれていなければ消さない。"
@@ -104,12 +110,12 @@ module Tutor
                "文書は省略せずに全体を書くが、`# AI: ` のコメントは要所だけを短く、同じ処理はメソッドにまとめ、" \
                "頼まれていない機能や飾りは足さない。<explain> も短く。最後に必ず </code> で閉じる。".freeze
     CUT_SHORT = "答えが長すぎて、最後まで書き終わらなかった。考えるのは短くし、短く答える。".freeze
-    NO_CODE_RULE = "<code> と </code> の間に、文書の全体を必ず書く。質問だけで返さない。頼みがあいまいなら、" \
-                   "頼みに一番近い小さなアプリを作り、<explain> で、次にどう頼めばよいかを短く伝える。".freeze
+    # An answer that opened <code> or <edit> and wrote nothing usable in it
+    # (an answer with neither tag is a question back, Prompt.asked_back?).
+    NO_CODE_RULE = "<code> と </code> の間に、文書の全体を必ず書く。".freeze
     CUT_EDITS = "答えが長すぎて、最後まで書き終わらなかった。考えるのは短くし、すぐ書き始める。変える所だけを <edit> で書き、" \
                 "頼まれていない機能や飾りは足さない。<explain> も短く。".freeze
-    NO_EDIT_RULE = "<edit> を必ず書く。質問だけで返さない。頼みがあいまいなら、頼みに一番近い小さな変更をし、" \
-                   "<explain> で、次にどう頼めばよいかを短く伝える。".freeze
+    NO_EDIT_RULE = "<edit> の中に、<old> と <new> を必ず書く。".freeze
     BOTH_RULE = "<edit> と <code> の両方は書かない。変える所だけを <edit> で書く。".freeze
     # The edits could not be put into the document, and the whole document
     # is asked for instead.
@@ -203,6 +209,15 @@ module Tutor
       edits = Edits.parse(t)
       explain = t.gsub(/<[^>]+>/, "").strip if explain.nil? && hints.empty? && code.nil? && edits.empty?
       { "explain" => explain.to_s, "hints" => hints, "code" => code, "edits" => edits }
+    end
+
+    # A "make" or "fix" answer that only asks back or declines: no <code>
+    # and no <edit> tag at all (not even one left open), and something to
+    # tell the child. It goes to the device as kind "answer".
+    def asked_back?(text, parsed)
+      t = text.to_s
+      !t.match?(/<code\b|<edit\b|<old\b|<new\b/) && parsed["code"].nil? && parsed["edits"].empty? &&
+        !parsed["explain"].to_s.strip.empty?
     end
 
     # A short form of a turn, kept for the next request (the talk).

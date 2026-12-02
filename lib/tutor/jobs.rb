@@ -212,8 +212,14 @@ module Tutor
         set(id, "checking")
         parsed = Prompt.parse(res["text"])
         cut = res["stop"] == "max_tokens"
-        applied = cut ? nil : put_edits(form, parsed, doc)
-        if applied && !applied["problems"].empty?
+        asked_back = !cut && %w[make fix].include?(mode) && Prompt.asked_back?(res["text"], parsed)
+        applied = cut || asked_back ? nil : put_edits(form, parsed, doc)
+        if asked_back
+          # A question back (or a refusal) is an answer, not a failed check:
+          # the device shows it as it shows one in "ask".
+          problems = []
+          outcome = nil
+        elsif applied && !applied["problems"].empty?
           problems = applied["problems"]
           outcome = nil
         else
@@ -231,10 +237,11 @@ module Tutor
                            meta: outcome && outcome["meta"], cut: cut || nil, form: form.to_s,
                            answer_form: applied ? applied["form"] : (parsed["code"] ? "code" : nil),
                            edits: applied && applied["edits"], numbered: applied && applied["numbered"]&.positive? ? applied["numbered"] : nil,
-                           edit_failures: applied && applied["failures"])
+                           edit_failures: applied && applied["failures"], asked_back: asked_back || nil)
         if problems.empty?
           used["edits"] = applied && applied["form"] == "edits" ? applied["edits"] : nil
-          used["answer_form"] = applied ? applied["form"] : "code"
+          used["answer_form"] = asked_back ? "answer" : (applied ? applied["form"] : "code")
+          used["asked_back"] = true if asked_back
           finish(t, parsed, outcome, bundle, used)
           return
         end
@@ -424,7 +431,8 @@ module Tutor
       explain = parsed["explain"].dup
       result = { "base_ver" => t["req"]["ver"], "bundle" => bundle.fw }
       full_hints = nil
-      case mode
+      # a "make" or "fix" answer that asks back is shown as an answer
+      case used&.dig("asked_back") ? "ask" : mode
       when "ask"
         result["kind"] = "answer"
       when "hint"

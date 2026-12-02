@@ -110,6 +110,8 @@ module Tutor
     #                      (an open <code>, stop "max_tokens")
     #   [[cut_always]]     make/fix: every answer is cut
     #   [[nocode_once]]    make/fix: the first answer is only an <explain>
+    #                      (a question back: the device gets it as an answer)
+    #   [[emptycode_once]] make/fix: the first answer has an empty <code>
     #   [[llm_timeout]]    the call runs out of time (LLM::Error "timeout")
     # When the request asks for edits (make/fix on a document), the answer is
     # one <edit> that puts a comment line above the document's first class
@@ -252,6 +254,9 @@ module Tutor
         at = lines.index { _1.match?(/\Aclass \w/) } || 0
         anchor = lines[at].to_s
         first = attempt.zero?
+        if child.include?("[[nocode_once]]") && first
+          return "<explain>(会話の続き: #{turns} 往復) どう変えたいか、もう少し教えてください。</explain>"
+        end
         bad =
           if child.include?("[[regexp_always]]") || (child.include?("[[regexp]]") && first) then "PAT = \"a\" =~ /a/\n"
           elsif child.include?("[[syntax]]") && first then "def broken(\n"
@@ -316,6 +321,9 @@ module Tutor
             end
           if child.include?("[[nocode_once]]") && attempt.zero?
             return "<explain>#{talk} どんなアプリにしたいか、もう少し教えてください。</explain>"
+          end
+          if child.include?("[[emptycode_once]]") && attempt.zero?
+            return "<explain>#{talk} 作りました。</explain>\n<code>\n</code>"
           end
           "<explain>#{talk} #{mode == 'fix' ? '直しました' : '作りました'} (#{attempt + 1} 回目)。</explain>\n<code>\n#{code}</code>"
         end

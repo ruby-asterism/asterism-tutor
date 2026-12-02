@@ -22,6 +22,12 @@
   those that did not fit, `edits_fallback` when the whole document is asked for, and `result`'s
   `used` the edits put in, `edit_fails` and `fallback`.
 - `rules_ja.md` (and the bundle in the gem) tells the LLM about `<edit>`.
+- A "make" or "fix" answer that only asks back (or declines), with no `<code>` and no `<edit>`
+  tag at all, goes to the device as an answer (kind `answer`, the explanation only), as in
+  "ask"; it is not a failed check and is not asked again. The LLM is told to write the code
+  whenever the request is clear (a small app for a slightly vague one) and to ask back only
+  when it cannot tell what to make or fix (0.3.3 forbade asking back). The records say
+  `asked_back`. An answer with an empty or unclosed `<code>` is still asked again.
 
 ## 0.3.3
 
