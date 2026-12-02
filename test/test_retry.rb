@@ -60,7 +60,8 @@ class TestRetry < Minitest::Test
     assert_equal 2, @llm.seen.size
     again = prompt_of(1)
     # the request as it was sent: the mode, the child's text, the document
-    assert_includes again, Tutor::Prompt::MODE_TEXT["make"]
+    # (asked as edits: make on a document)
+    assert_includes again, Tutor::Prompt::EDIT_MODE_TEXT["make"]
     assert_includes again, "<child>\n[[syntax]] ボタンで数が増えるようにして\n</child>"
     assert_includes again, "<doc>\n1| class Counter < FmrbApp"
     assert_includes again, "構文の誤り"

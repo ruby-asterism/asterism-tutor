@@ -111,6 +111,17 @@ module Tutor
     #   [[cut_always]]     make/fix: every answer is cut
     #   [[nocode_once]]    make/fix: the first answer is only an <explain>
     #   [[llm_timeout]]    the call runs out of time (LLM::Error "timeout")
+    # When the request asks for edits (make/fix on a document), the answer is
+    # one <edit> that puts a comment line above the document's first class
+    # line, and these pick the cases of edits:
+    #   [[edit_miss]]         the first answer's <old> is not in the document
+    #   [[edit_miss_always]]  every answer's <old> is not in the document
+    #                         (the whole document is asked for at last)
+    #   [[edit_many]]         the first answer's <old> is "  end" (found many times)
+    #   [[numbered]]          the <old> is copied with its line number ("3| ")
+    #   [[whole]]             a whole document in <code> instead of edits
+    # [[regexp]], [[regexp_always]] and [[syntax]] put the bad line in the
+    # edit; [[nometa]] and [[nometa_once]] delete the "#---fmrb" comment.
     # and, when the tools are offered (tool_choice "auto"):
     #   [[search TEXT]]    first round: search_source for TEXT
     #   [[read PATH]]      the round after the searches: read_source PATH
@@ -154,7 +165,13 @@ module Tutor
                    "content" => calls.map { { type: "tool_use", id: _1["id"], name: _1["name"], input: _1["input"] } },
                    "tool_calls" => calls }
         end
-        text = answer(meta[:mode], child, first_req, attempt, history_turns, last)
+        src = last.include?("<child>") ? last : first_req
+        text =
+          if %w[make fix].include?(meta[:mode]) && src.include?(Prompt::EDIT_HEAD) && !child.include?("[[whole]]")
+            edit_answer(meta[:mode], child, src, attempt, history_turns)
+          else
+            answer(meta[:mode], child, first_req, attempt, history_turns, last)
+          end
         unless results.empty?
           seen = results.map { _1[:content].to_s.lines.first.to_s.strip }
           text = text.sub("<explain>", "<explain>(調べた: #{seen.join(' / ')}) ")
@@ -162,7 +179,7 @@ module Tutor
         stop = "end_turn"
         if %w[make fix].include?(meta[:mode]) &&
            (child.include?("[[cut_always]]") || (child.include?("[[cut]]") && attempt.zero?))
-          text = text[0, text.index("class ") + 40] # an open <code>, cut inside the class
+          text = text[0, (text.index("class ") || (text.size / 2)) + 40] # cut inside the class
           stop = "max_tokens"
         end
         { "text" => text, "usage" => usage.merge("out" => LLM.estimate(text)), "model" => "fake", "stop" => stop,
@@ -228,6 +245,46 @@ module Tutor
       # The app without the "#---fmrb" comment at its head ([[nometa]]: in
       # every answer; [[nometa_once]]: in the first one).
       NOMETA_APP = APP.delete_prefix(META)
+
+      # One <edit> on the document in the request (see the markers above).
+      def edit_answer(mode, child, req, attempt, turns)
+        lines = req[%r{<doc>\n(.*?)\n</doc>}m, 1].to_s.lines.map { _1.chomp.sub(Edits::NUMBER, "") }
+        at = lines.index { _1.match?(/\Aclass \w/) } || 0
+        anchor = lines[at].to_s
+        first = attempt.zero?
+        bad =
+          if child.include?("[[regexp_always]]") || (child.include?("[[regexp]]") && first) then "PAT = \"a\" =~ /a/\n"
+          elsif child.include?("[[syntax]]") && first then "def broken(\n"
+          else ""
+          end
+        old = [anchor]
+        new = ["#{bad}# AI: Changed as asked.", anchor]
+        extra = nil
+        # "make" asks for the "#---fmrb" comment on line 1 when there is none
+        if mode == "make" && lines[0] != "#---fmrb" && !child.include?("[[nometa]]")
+          meta = META.lines.map(&:chomp)
+          if at.zero?
+            new = meta + new
+          else
+            extra = [[lines[0]], meta + [lines[0]]]
+          end
+        end
+        if child.include?("[[nometa]]") || (child.include?("[[nometa_once]]") && first)
+          close = lines.index("#---")
+          if lines[0] == "#---fmrb" && close
+            old = lines[0..close]
+            new = []
+          end
+        end
+        old = ["this line is not in the document"] if child.include?("[[edit_miss_always]]") || (child.include?("[[edit_miss]]") && first)
+        old = ["  end"] if child.include?("[[edit_many]]") && first
+        old = old.map { "#{at + 1}| #{_1}" } if child.include?("[[numbered]]") && old == [anchor]
+        word = mode == "fix" ? "直しました" : "作りました"
+        blocks = [extra, [old, new]].compact.map do |o, n|
+          "<edit>\n<old>\n#{o.join("\n")}\n</old>\n<new>\n#{n.join("\n")}#{n.empty? ? '' : "\n"}</new>\n</edit>"
+        end
+        "<explain>(会話の続き: #{turns} 往復) #{word} (#{attempt + 1} 回目)。</explain>\n#{blocks.join("\n")}"
+      end
 
       def answer(mode, child, req, attempt, turns, last)
         talk = "(会話の続き: #{turns} 往復)"

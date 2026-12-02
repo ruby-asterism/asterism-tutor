@@ -29,8 +29,8 @@
     },
     {
       "path": "rules_ja.md",
-      "bytes": 4943,
-      "tokens_est": 1580
+      "bytes": 5225,
+      "tokens_est": 1669
     },
     {
       "path": "samples/piano.app.rb",
@@ -63,8 +63,8 @@
       "tokens_est": 363
     }
   ],
-  "bytes": 119555,
-  "tokens_est": 31190,
+  "bytes": 119837,
+  "tokens_est": 31279,
   "checks": 50,
   "pitfalls": 70
 }

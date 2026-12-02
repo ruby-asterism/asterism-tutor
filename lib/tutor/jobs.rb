@@ -149,12 +149,18 @@ module Tutor
       system = Prompt.system(bundle.text, tools: !lookup.nil?)
       tools = lookup&.tools
       history = @store.talk(t["device"]).flat_map { [{ role: "user", content: _1 }, { role: "assistant", content: _2 }] }
-      messages = history + [{ role: "user", content: Prompt.request(req, doc) }]
+      # "make" and "fix" on a document: the LLM writes the changes only
+      # (Edits); the device still gets the whole document.
+      form = @cfg.dig("edits", "enabled") ? Prompt.form_for(mode, doc) : :code
+      edit_retries = @cfg.dig("edits", "retries").to_i
+      edit_fails = 0
+      messages = history + [{ role: "user", content: Prompt.request(req, doc, form: form) }]
       max_tokens = @cfg.dig("llm", "max_tokens").to_i
       retries = @cfg.dig("limits", "retries").to_i
       max_rounds = @cfg.dig("lookup", "rounds").to_i
       timeout = @cfg.dig("llm", "timeout_s").to_f
-      used = { "rounds" => 0, "calls" => 0, "usage" => Hash.new(0), "cost_usd" => 0.0, "tools" => [] }
+      used = { "rounds" => 0, "calls" => 0, "usage" => Hash.new(0), "cost_usd" => 0.0, "tools" => [],
+               "form" => form.to_s, "edits" => nil, "edit_fails" => 0, "fallback" => false }
       attempt = 0
       loop do
         return finish_cancel(t) if cancelled?(id)
@@ -182,7 +188,7 @@ module Tutor
           calls = can_look ? Array(res["tool_calls"]) : []
           first = messages.last[:content].is_a?(String)
           @log.write(:llm, device: t["device"], ticket: id, attempt: attempt, round: used["rounds"], model: res["model"],
-                           bundle: bundle.fw, prompt: first ? messages.last[:content] : nil, history_turns: history.size / 2,
+                           bundle: bundle.fw, form: form.to_s, prompt: first ? messages.last[:content] : nil, history_turns: history.size / 2,
                            answer: res["text"], tool_calls: calls.empty? ? nil : calls, stop: res["stop"],
                            usage: res["usage"], cost_usd: cost.round(6))
           break if calls.empty?
@@ -206,7 +212,13 @@ module Tutor
         set(id, "checking")
         parsed = Prompt.parse(res["text"])
         cut = res["stop"] == "max_tokens"
-        problems, outcome = evaluate(mode, parsed, doc, bundle, last: attempt >= retries)
+        applied = cut ? nil : put_edits(form, parsed, doc)
+        if applied && !applied["problems"].empty?
+          problems = applied["problems"]
+          outcome = nil
+        else
+          problems, outcome = evaluate(mode, parsed, doc, bundle, last: attempt >= retries)
+        end
         # Cut by max_tokens: whatever it holds is not a whole answer (a
         # <code> without its end, or tags that happen to parse), and what the
         # checks found in it is not the point.
@@ -216,20 +228,42 @@ module Tutor
         end
         @log.write(:check, device: t["device"], ticket: id, attempt: attempt, ok: problems.empty?, problems: problems,
                            placed: outcome && outcome["placed"], left_out: outcome && outcome["left_out"],
-                           meta: outcome && outcome["meta"], cut: cut || nil)
+                           meta: outcome && outcome["meta"], cut: cut || nil, form: form.to_s,
+                           answer_form: applied ? applied["form"] : (parsed["code"] ? "code" : nil),
+                           edits: applied && applied["edits"], numbered: applied && applied["numbered"]&.positive? ? applied["numbered"] : nil,
+                           edit_failures: applied && applied["failures"])
         if problems.empty?
+          used["edits"] = applied && applied["form"] == "edits" ? applied["edits"] : nil
+          used["answer_form"] = applied ? applied["form"] : "code"
           finish(t, parsed, outcome, bundle, used)
           return
         end
         attempt += 1
+        why = cut ? { "kind" => "cut" } : { "kind" => "problems", "problems" => problems, "code" => parsed["code"] }
+        if applied && !applied["failures"].empty?
+          # Edits that could not be put in: asked again for edits, quoting
+          # them; after edits.retries such answers (or on the last answer
+          # left) the whole document is asked for instead, and it gets at
+          # least one answer.
+          edit_fails += 1
+          used["edit_fails"] = edit_fails
+          why = { "kind" => "edits", "failures" => applied["failures"] }
+          if edit_fails > edit_retries || attempt >= retries
+            form = :code
+            used["fallback"] = true
+            used["form"] = "code"
+            retries = attempt if attempt > retries
+            @log.write(:edits_fallback, device: t["device"], ticket: id, attempt: attempt, edit_fails: edit_fails)
+          end
+        end
         if attempt > retries
           lines = problems.first(3).map { "#{_1['line']} 行目: #{_1['message'] || _1['what']}" }
           fail_ticket(t, "check", "AI のコードが検査に通らなかったので、送りません (#{lines.join(' / ')})。", problems: problems)
           return
         end
-        why = cut ? { "kind" => "cut" } : { "kind" => "problems", "problems" => problems, "code" => parsed["code"] }
-        again = Prompt.retry_request(req, doc, why)
-        @log.write(:retry, device: t["device"], ticket: id, attempt: attempt, why: why["kind"], prompt: again)
+        why["whole"] = true if used["fallback"] && why["kind"] != "edits"
+        again = Prompt.retry_request(req, doc, why, form: form)
+        @log.write(:retry, device: t["device"], ticket: id, attempt: attempt, why: why["kind"], form: form.to_s, prompt: again)
         messages = retry_messages(messages, again)
       end
     end
@@ -249,6 +283,36 @@ module Tutor
         kept = last[:content].reject { _1[:type] == "text" && _1[:text].to_s.start_with?(Prompt::RETRY_HEAD) }
         messages[0...-1] + [{ role: "user", content: kept + [{ type: "text", text: again }] }]
       end
+    end
+
+    # The edits of an answer asked for them, put into the document the
+    # device sent; on success parsed["code"] becomes the whole new document,
+    # so the checks after it are those of a whole answer. nil when edits
+    # were not asked for. {"form" => "edits" | "code" | nil, "edits" => n,
+    # "numbered" => n, "failures" => [...], "problems" => [...]}. An answer
+    # with <code> and no <edit> is taken as a whole document (allowed when
+    # most of it is rewritten).
+    def put_edits(form, parsed, doc)
+      return nil unless form == :edits
+      edits = parsed["edits"]
+      if edits.empty?
+        return { "form" => parsed["code"] ? "code" : nil, "edits" => 0, "failures" => [], "problems" => [] }
+      end
+      if parsed["code"]
+        return { "form" => "both", "edits" => edits.size, "failures" => [],
+                 "problems" => [{ "line" => 0, "id" => "both", "message" => "<edit> と <code> の両方がある" }] }
+      end
+      out = Edits.apply(doc, edits)
+      unless out["failures"].empty?
+        probs = out["failures"].map do |f|
+          { "line" => 0, "id" => "edit", "message" => "<edit> #{f['i'] + 1} が入らない (#{f['why']})" }
+        end
+        return { "form" => "edits", "edits" => edits.size, "numbered" => out["numbered"], "failures" => out["failures"],
+                 "problems" => probs }
+      end
+      parsed["code"] = out["doc"]
+      parsed["applied"] = edits.size
+      { "form" => "edits", "edits" => edits.size, "numbered" => out["numbered"], "failures" => [], "problems" => [] }
     end
 
     # A call that ran out of time is billed for what it made before, which

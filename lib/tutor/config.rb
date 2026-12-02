@@ -63,6 +63,12 @@ module Tutor
         "cost_per_day_usd" => 1.0,     # all devices together, by the estimate from usage
         "retries" => 2                 # times the LLM is asked to fix code that failed a check
       },
+      # "make" and "fix" on a document: the LLM writes only the changes
+      # (<edit> blocks) and the gem puts them into the document; the device
+      # gets the whole document as before. retries: answers whose edits do
+      # not fit the document that are asked for again as edits; then the
+      # whole document is asked for.
+      "edits" => { "enabled" => true, "retries" => 1 },
       "modes" => { "make" => true, "fix" => true },
       "talk" => { "turns" => 4, "forget_min" => 30 },
       "store" => {

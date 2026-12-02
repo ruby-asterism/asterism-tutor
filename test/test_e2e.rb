@@ -207,6 +207,29 @@ class TestE2E < Minitest::Test
     assert_includes r["explain"], "直しました"
   end
 
+  # make on a document: the LLM writes only the change, the device gets
+  # the whole document (in pieces, as before)
+  def test_make_on_a_6kb_document_sends_back_the_whole_document
+    body = (1..105).map { "  def step#{_1}\n    @v#{_1} = #{_1} * 2 # keep the value #{_1}\n  end\n\n" }.join
+    doc = "#{Tutor::LLM::Fake::META}class Big < FmrbApp\n  def on_create\n    @n = 0\n  end\n\n#{body}end\n"
+    assert_operator doc.bytesize, :>, 6000
+    r = sender("fmruby-aaa001").run(req("make", "数を表示して"), doc: doc)
+    assert_equal "doc", r["kind"], r.inspect
+    assert_equal doc.sub("class Big", "# AI: Changed as asked.\nclass Big"), r["doc"]
+    assert_equal r["doc"].bytesize, r["doc_bytes"]
+    llm = log_records.select { _1["ev"] == "llm" && _1["ticket"] == r["ticket"] }
+    assert_equal ["edits"], llm.map { _1["form"] }
+    assert_operator llm[0]["answer"].bytesize, :<, 300
+  end
+
+  def test_edits_that_never_fit_fall_back_to_a_whole_document
+    r = sender("fmruby-aaa001").run(req("fix", "[[edit_miss_always]] 動かない"), doc: APP_WITH_HEREDOC)
+    assert_equal "doc", r["kind"], r.inspect
+    assert_equal Tutor::LLM::Fake::APP, r["doc"]
+    res = log_records.find { _1["ev"] == "result" && _1["ticket"] == r["ticket"] }
+    assert res["used"]["fallback"]
+  end
+
   # --- checks that ask again ---
 
   def test_regexp_is_fixed_by_asking_again

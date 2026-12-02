@@ -31,7 +31,10 @@ device (AI Helper app) --Asterism router--> asterism-tutor (this gem) --> the LL
   `~/.local/share/asterism-tutor/log/tutor-YYYY-MM-DD.jsonl` (in the container, the volume's
   `log/`). The gem never deletes it.
   A parent can read it (one JSON object per line; `ev` is `ask`, `llm`, `check`, `retry`,
-  `result`, `refused` and so on).
+  `edits_fallback`, `result`, `refused` and so on). With edits, `llm` and `check` say the form
+  asked for (`form`: `edits` or `code`), `check` the edits in the answer and those that did not
+  fit, and `result`'s `used` the edits put in, the answers whose edits did not fit and whether
+  the whole document was asked for at last (`fallback`).
 - **The parent decides what is allowed**: the devices that may ask (`devices`), the daily
   limits on requests and cost, and whether "make" and "fix it for me" are on. The AI's role
   and rules (words a child can read, refuse anything that is not about programming, say that
@@ -113,9 +116,11 @@ the environment, the environment over the file, the file over the defaults. The 
 | `llm.model` | `claude-haiku-5-5` | `claude-sonnet-5-5` also works. Prices are in `llm.prices` |
 | `limits.per_device_per_day` | 50 | Requests per device per day. Over it, the device gets the reason |
 | `limits.cost_per_day_usd` | 1.0 | The cost of all devices per day (an estimate from the usage). Over it, the device gets the reason |
-| `llm.max_tokens` | 32000 | Tokens of one answer, thinking included (a "make" answer is the whole app). The call is streamed, so a large value needs nothing else |
+| `llm.max_tokens` | 32000 | Tokens of one answer, thinking included (a "make" answer for a new app is the whole app). The call is streamed, so a large value needs nothing else |
 | `llm.timeout_s` | 300 | Seconds for one answer, its look-ups included. A call that runs out of time is counted at its most (the prompt, and `max_tokens` as output) in the daily cost |
 | `limits.retries` | 2 | Times the LLM is asked again when an answer cannot be used: code that failed the checks, no `<code>`, or an answer cut by `max_tokens`. The request is sent again as it was (the mode, the child's text, the document), with what to avoid as a rule; the answer that failed is left out, and the explanation is about the child's document (the child never saw that answer). A cut answer is asked for again shorter (a whole document, compact) |
+| `edits.enabled` | true | "Make" and "fix it for me" on a document the device sent: the LLM writes only the changes (`<edit>` blocks: lines copied from the document and the lines that take their place), the gem puts them into the document, and the device gets the whole document as before. Each edit's old lines must be found exactly once in the document as it was sent (whitespace at the end of a line and CRLF do not count); one that does not fit fails the whole answer, so nothing half changed reaches the device. The checks run on the whole result. A new app (no document, or an empty one) is still written whole; the LLM may also write the whole document when it rewrites most of it. `false`: always the whole document |
+| `edits.retries` | 1 | Answers whose edits do not fit that are asked for again as edits (the failing old lines quoted); after them, or on the last answer `limits.retries` leaves, the whole document is asked for instead, and that gets at least one answer |
 | `modes.make` / `modes.fix` | true | Turn "make" and "fix it for me" off |
 | `talk.turns` / `talk.forget_min` | 4 / 30 | Exchanges kept as the conversation so far, and the minutes until they are forgotten |
 | `store.result_hours` | 24 | Hours a result is kept for a device that has not fetched it |

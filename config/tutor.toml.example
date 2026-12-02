@@ -30,6 +30,10 @@ per_device_per_day = 50
 cost_per_day_usd = 1.0             # all devices together
 retries = 2                        # times the LLM is asked to fix code that failed the checks
 
+[edits]
+enabled = true                     # make/fix on a document: the LLM writes the changes only
+retries = 1                        # edits that do not fit asked again; then the whole document
+
 [modes]
 make = true                        # false: the device cannot ask for a whole app
 fix = true                         # false: the device cannot ask to have its code fixed

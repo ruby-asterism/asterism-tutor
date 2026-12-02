@@ -38,11 +38,49 @@ module Tutor
       doc.lines.each_with_index.map { |l, i| format("%#{w}d| %s", i + 1, l.chomp) }.join("\n")
     end
 
+    # "make" and "fix" on a document: the changes only, as <edit> blocks
+    # (Edits), instead of the whole document. The host puts them into the
+    # document and the device gets the whole of it, as before.
+    EDIT_HEAD = "答えの形 (今の文書を変える): 文書の全体は書かない。変える所だけを <edit> で書く。".freeze
+    EDIT_RULE = "#{EDIT_HEAD}\n" \
+                "- 1 つの <edit> は、<old> と <new> の組。<old> には、今の文書から変える行を、そのまま写す " \
+                "(行の頭の「数字|」は付けない。字下げも空白も変えない。行の一部ではなく、行の全体を写す)。" \
+                "<new> には、その行の代わりに入れる行を書く。\n" \
+                "- <old> は、文書の中で 1 か所だけに当たるようにする。`end` だけの行のように何度も出てくる行は、" \
+                "前後の行も <old> に含める。\n" \
+                "- 行を足すときは、足す場所の前か後の行を <old> に写し、<new> にはその行と足す行を書く。" \
+                "行を消すときは、<new> を空にする。\n" \
+                "- <edit> はいくつ書いてもよい。互いに同じ行を含めない。どの <old> も、送られた今の文書のままの行を写す " \
+                "(前の <edit> で変えた後の行ではない)。上から順に並べる。\n" \
+                "- 文書の大部分 (半分より多く) を作り変えるときだけ、<edit> の代わりに、<code> に文書の全体を書いてよい。\n" \
+                "- 例 (4 行目の後に 1 行足す):\n" \
+                "<edit>\n<old>\n    @n = 0\n</old>\n<new>\n    @n = 0\n    @step = 1\n</new>\n</edit>\n".freeze
+    EDIT_MODE_TEXT = {
+      "make" => "使い方: 作る。頼みのとおりのアプリになるように、今の文書を変える。変える所を <edit> で書き、<explain> も書く。" \
+                "答えには必ず <edit> を書く (質問だけで返さない。頼みがあいまいなら、頼みに一番近い小さな変更をし、" \
+                "<explain> で、次にどう頼めばよいかを短く伝える)。" \
+                "文書の 1 行目には、アプリの設定のコメント (`#---fmrb` から `#---` まで。アプリの名前と Window の大きさ) が要る。" \
+                "無ければ <edit> で足す。",
+      "fix" => "使い方: 直してもらう。エラーと頼みに合わせて文書を直し、直す所を <edit> で書く。" \
+               "答えには必ず <edit> を書く (質問だけで返さない)。" \
+               "<explain> に、どこが違っていて、どう直したかを書く。直す必要の無い所は変えない。" \
+               "先頭のアプリの設定のコメント (`#---fmrb` から `#---` まで) は端末が読む設定なので、消さない " \
+               "(変えるのは、名前や Window の大きさを変えてと頼まれたときの、その値だけ)。ほかのコメントも、頼まれていなければ消さない。"
+    }.freeze
+
+    # :edits for "make" and "fix" on a document that is not empty, else :code.
+    def form_for(mode, doc)
+      %w[make fix].include?(mode) && doc && !doc.strip.empty? ? :edits : :code
+    end
+
     # The user message of one request. req: the device's Hash; doc: the
-    # document's text (nil when none was sent).
-    def request(req, doc)
+    # document's text (nil when none was sent); form: :edits asks for the
+    # changes only (form_for), :code for the whole document.
+    def request(req, doc, form: :code)
       mode = req["mode"]
-      out = +"#{MODE_TEXT.fetch(mode)}\n"
+      edits = form == :edits && EDIT_MODE_TEXT.key?(mode)
+      out = +"#{edits ? EDIT_MODE_TEXT[mode] : MODE_TEXT.fetch(mode)}\n"
+      out << EDIT_RULE if edits
       out << "答えの言葉: #{req['lang'] == 'en' ? 'English (simple words)' : '日本語'}\n\n"
       if doc && !doc.empty?
         out << "今の文書 (#{req['file'].to_s.empty? ? '無題' : req['file']}"
@@ -68,24 +106,59 @@ module Tutor
     CUT_SHORT = "答えが長すぎて、最後まで書き終わらなかった。考えるのは短くし、短く答える。".freeze
     NO_CODE_RULE = "<code> と </code> の間に、文書の全体を必ず書く。質問だけで返さない。頼みがあいまいなら、" \
                    "頼みに一番近い小さなアプリを作り、<explain> で、次にどう頼めばよいかを短く伝える。".freeze
+    CUT_EDITS = "答えが長すぎて、最後まで書き終わらなかった。考えるのは短くし、すぐ書き始める。変える所だけを <edit> で書き、" \
+                "頼まれていない機能や飾りは足さない。<explain> も短く。".freeze
+    NO_EDIT_RULE = "<edit> を必ず書く。質問だけで返さない。頼みがあいまいなら、頼みに一番近い小さな変更をし、" \
+                   "<explain> で、次にどう頼めばよいかを短く伝える。".freeze
+    BOTH_RULE = "<edit> と <code> の両方は書かない。変える所だけを <edit> で書く。".freeze
+    # The edits could not be put into the document, and the whole document
+    # is asked for instead.
+    WHOLE_RULE = "今度は <edit> を使わず、文書の全体を省略せずに <code> に書く。".freeze
+    EDIT_WHY = {
+      "not_found" => "この <old> の行が、今の文書に無い",
+      "many" => "この <old> の行が、今の文書の %<count>d か所に当たる (1 か所に決まらない)",
+      "overlap" => "この <edit> の <old> が、ほかの <edit> と同じ行を含む",
+      "empty" => "この <old> が空",
+      "form" => "この <edit> に <old> か <new> が無い"
+    }.freeze
 
     # The user message of an answer asked for again: the request as it was
     # sent (mode, the child's text, the document), what to avoid this time,
     # and an <explain> about the child's document, never about the answer
     # the child did not see.
-    def retry_request(req, doc, why)
+    #   {"kind" => "edits", "failures" => [...]}  edits that could not be put in (Edits.apply)
+    # form: the form asked for this time (:edits, or :code; :code after
+    # edits that failed is the whole document instead, WHOLE_RULE).
+    def retry_request(req, doc, why, form: :code)
       mode = req["mode"]
       out = +RETRY_HEAD
-      out << request(req, doc)
+      out << request(req, doc, form: form)
       out << "\n守ること:\n"
       code_mode = %w[make fix].include?(mode)
+      edits = code_mode && form == :edits
       if why["kind"] == "cut"
-        out << "- #{code_mode ? CUT_RULE : CUT_SHORT}\n"
+        out << "- #{edits ? CUT_EDITS : (code_mode ? CUT_RULE : CUT_SHORT)}\n"
+      elsif why["kind"] == "edits"
+        if edits
+          out << "- 次の <edit> は、今の文書に入れられない。<old> は今の文書から行をそのまま写し、1 か所に決まるようにする:\n"
+          why["failures"].each do |f|
+            what = format(EDIT_WHY.fetch(f["why"]), count: f["count"].to_i)
+            quoted = f["old"].to_s.lines.first(8).map { "    #{_1.chomp}" }.join("\n")
+            out << (quoted.strip.empty? ? "  - #{what}\n" : "  - #{what}:\n#{quoted}\n")
+          end
+        else
+          out << "- #{WHOLE_RULE}\n"
+        end
       else
         probs = why["problems"] || []
+        out << "- #{WHOLE_RULE}\n" if why["whole"]
         if code_mode && probs.any? { _1["id"] == "no_code" }
-          out << "- #{NO_CODE_RULE}\n"
+          out << "- #{edits ? NO_EDIT_RULE : NO_CODE_RULE}\n"
           probs = probs.reject { _1["id"] == "no_code" }
+        end
+        if probs.any? { _1["id"] == "both" }
+          out << "- #{BOTH_RULE}\n"
+          probs = probs.reject { _1["id"] == "both" }
         end
         unless probs.empty?
           out << "- 次の書き方は、検査に通らない (端末の Ruby で動かない)。使わないで書く:\n"
@@ -98,7 +171,7 @@ module Tutor
           end
         end
       end
-      out << "- 答えの形はいつもと同じ (<explain> と、#{answer_parts(mode)})。\n"
+      out << "- 答えの形はいつもと同じ (<explain> と、#{answer_parts(mode, form)})。\n"
       out << if code_mode
                "- <explain> には、子どもの今の文書 (空なら、空の文書) から何を作ったか・どう変えたかを書く。" \
                  "作り直したこと・前の答え・検査・答えが切れたことには触れない。\n"
@@ -108,15 +181,16 @@ module Tutor
       out
     end
 
-    def answer_parts(mode)
+    def answer_parts(mode, form = :code)
       case mode
       when "hint" then "<hint line=\"N\">"
-      when "make", "fix" then "<code> に文書の全体"
+      when "make", "fix" then form == :edits ? "変える所の <edit>" : "<code> に文書の全体"
       else "ほかのタグは無し"
       end
     end
 
-    # {"explain" => text, "hints" => [{"line", "comment"}], "code" => text or nil}
+    # {"explain" => text, "hints" => [{"line", "comment"}], "code" => text or nil,
+    #  "edits" => Edits.parse (empty when there are none)}
     def parse(text)
       t = text.to_s
       explain = t[%r{<explain>(.*?)</explain>}m, 1]&.strip
@@ -126,8 +200,9 @@ module Tutor
         code = code.sub(/\A\s*```[a-z]*\n/, "").sub(/\n```\s*\z/, "\n")
         code = "#{code.rstrip}\n"
       end
-      explain = t.gsub(/<[^>]+>/, "").strip if explain.nil? && hints.empty? && code.nil?
-      { "explain" => explain.to_s, "hints" => hints, "code" => code }
+      edits = Edits.parse(t)
+      explain = t.gsub(/<[^>]+>/, "").strip if explain.nil? && hints.empty? && code.nil? && edits.empty?
+      { "explain" => explain.to_s, "hints" => hints, "code" => code, "edits" => edits }
     end
 
     # A short form of a turn, kept for the next request (the talk).
@@ -141,7 +216,10 @@ module Tutor
     def talk_assistant(parsed, kind)
       s = +parsed["explain"].to_s
       s << "\n[ヒント #{parsed['hints'].size} 個を入れた]" if kind == "hint"
-      s << "\n[文書の全体を返した]" if kind == "doc"
+      if kind == "doc"
+        n = parsed["applied"].to_i
+        s << (n.positive? ? "\n[文書を #{n} か所変えて返した]" : "\n[文書の全体を返した]")
+      end
       s
     end
   end
