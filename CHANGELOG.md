@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.3
+
+- `llm.max_tokens` is 32000 (was 8000) and `llm.timeout_s` 300 (was 120). A "make" answer
+  holds the whole app, and the thinking counts too: apps of 5-6 KB were cut at 8000. The
+  call to the LLM is streamed (the SDK refuses a plain call whose `max_tokens` may take over
+  10 minutes); `llm.timeout_s` is still the time of the whole answer. A call that runs out of
+  time is counted at its most (the prompt, and `max_tokens` as output) in the daily cost.
+- An answer cut by `max_tokens` is never used. It is asked for again shorter: the whole
+  document, compact (short `# AI:` comments, no features nobody asked for).
+- Asking again keeps the child's request. The answer that failed is left out, and the request
+  is sent again as it was (the mode, the child's text, the document), with what to avoid as a
+  rule (the lines that failed the checks are quoted). The explanation is about the change to
+  the child's document; it no longer talks about "the previous answer", which the child never
+  saw. After look-ups, what was found stays.
+- "Make" and "fix it for me" ask for `<code>` every time: a vague request gets a small app and
+  a word on how to ask next, not a question back (each of those cost an answer asked again).
+- The log has a `retry` record with the request sent again; a `check` record says `cut`.
+
 ## 0.3.2
 
 - The check for iterators without a block (the device has no Enumerator) no longer flags
