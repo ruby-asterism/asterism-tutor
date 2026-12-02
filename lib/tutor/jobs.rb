@@ -150,6 +150,7 @@ module Tutor
       tools = lookup&.tools
       history = @store.talk(t["device"]).flat_map { [{ role: "user", content: _1 }, { role: "assistant", content: _2 }] }
       messages = history + [{ role: "user", content: Prompt.request(req, doc) }]
+      max_tokens = @cfg.dig("llm", "max_tokens").to_i
       retries = @cfg.dig("limits", "retries").to_i
       max_rounds = @cfg.dig("lookup", "rounds").to_i
       timeout = @cfg.dig("llm", "timeout_s").to_f
@@ -166,8 +167,13 @@ module Tutor
           left = deadline - mono
           raise LLM::Error.new("timeout", "no time left for the LLM (#{timeout} s)") if left <= 0
           can_look = tools && used["rounds"] < max_rounds && left > timeout / 3
-          res = @llm.complete(system: system, messages: messages, meta: { mode: mode, attempt: attempt, round: used["rounds"] },
-                              tools: tools, tool_choice: tools && (can_look ? "auto" : "none"), timeout: left)
+          begin
+            res = @llm.complete(system: system, messages: messages, meta: { mode: mode, attempt: attempt, round: used["rounds"] },
+                                tools: tools, tool_choice: tools && (can_look ? "auto" : "none"), timeout: left)
+          rescue LLM::Error => e
+            charge_timeout(t, attempt, used, system, messages, max_tokens) if e.kind == "timeout"
+            raise
+          end
           cost = @cfg.cost(res["usage"])
           @limits.add_cost(cost)
           used["calls"] += 1
@@ -199,10 +205,18 @@ module Tutor
         return finish_cancel(t) if cancelled?(id)
         set(id, "checking")
         parsed = Prompt.parse(res["text"])
+        cut = res["stop"] == "max_tokens"
         problems, outcome = evaluate(mode, parsed, doc, bundle, last: attempt >= retries)
+        # Cut by max_tokens: whatever it holds is not a whole answer (a
+        # <code> without its end, or tags that happen to parse), and what the
+        # checks found in it is not the point.
+        if cut
+          problems = [{ "line" => 0, "id" => "cut", "message" => "答えが長すぎて途中で切れた" }]
+          outcome = nil
+        end
         @log.write(:check, device: t["device"], ticket: id, attempt: attempt, ok: problems.empty?, problems: problems,
                            placed: outcome && outcome["placed"], left_out: outcome && outcome["left_out"],
-                           meta: outcome && outcome["meta"])
+                           meta: outcome && outcome["meta"], cut: cut || nil)
         if problems.empty?
           finish(t, parsed, outcome, bundle, used)
           return
@@ -213,9 +227,42 @@ module Tutor
           fail_ticket(t, "check", "AI のコードが検査に通らなかったので、送りません (#{lines.join(' / ')})。", problems: problems)
           return
         end
-        messages += [{ role: "assistant", content: res["content"] || res["text"] },
-                     { role: "user", content: Prompt.fix_request(mode, problems) }]
+        why = cut ? { "kind" => "cut" } : { "kind" => "problems", "problems" => problems, "code" => parsed["code"] }
+        again = Prompt.retry_request(req, doc, why)
+        @log.write(:retry, device: t["device"], ticket: id, attempt: attempt, why: why["kind"], prompt: again)
+        messages = retry_messages(messages, again)
       end
+    end
+
+    # The messages of the next answer. The answer that failed is left out
+    # (the child never saw it, and with it in the talk the LLM explains its
+    # mend of that answer, not the change to the child's document). Without
+    # look-ups the request is replaced by the request asked again; after
+    # look-ups their turns stay (what was found is kept, and the thinking
+    # blocks before them), and the request asked again goes after the last
+    # tool results.
+    def retry_messages(messages, again)
+      last = messages.last
+      if last[:content].is_a?(String)
+        messages[0...-1] + [{ role: "user", content: again }]
+      else
+        kept = last[:content].reject { _1[:type] == "text" && _1[:text].to_s.start_with?(Prompt::RETRY_HEAD) }
+        messages[0...-1] + [{ role: "user", content: kept + [{ type: "text", text: again }] }]
+      end
+    end
+
+    # A call that ran out of time is billed for what it made before, which
+    # is not reported: counted at its most (the prompt as input, max_tokens
+    # as output), so the daily cost limit is not passed by calls that time out.
+    def charge_timeout(t, attempt, used, system, messages, max_tokens)
+      usage = { "in" => LLM.estimate(system) + LLM.estimate(messages.to_s), "out" => max_tokens,
+                "cache_write" => 0, "cache_read" => 0 }
+      cost = @cfg.cost(usage)
+      @limits.add_cost(cost)
+      used["calls"] += 1
+      used["cost_usd"] += cost
+      @log.write(:llm, device: t["device"], ticket: t["id"], attempt: attempt, round: used["rounds"], stop: "timeout",
+                       usage: usage, estimated: true, cost_usd: cost.round(6))
     end
 
     # [problems, outcome]. Problems make the LLM answer again. last: this is
@@ -237,7 +284,7 @@ module Tutor
         [[], out]
       else
         code = parsed["code"]
-        return [[{ "line" => 0, "message" => "<code> が無い" }], nil] if code.nil? || code.strip.empty?
+        return [[{ "line" => 0, "id" => "no_code", "message" => "<code> が無い" }], nil] if code.nil? || code.strip.empty?
         probs = []
         if code.bytesize > @cfg.dig("store", "doc_max").to_i
           probs << { "line" => 0, "message" => "文書が大きすぎる (#{code.bytesize} バイト)" }

@@ -24,7 +24,7 @@ Asterism で頼みを受け、LLM を呼び、コードを検査して返す CRu
   端末の名前 (Asterism のノード ID) やファイルの置き場所は、文書の名前を除いて送らない。
 - **記録**: 頼み・送った文書・LLM への指示・答え・使った量 (usage) と見積もりの費用・検査の結果を、
   全部 JSONL で `~/.local/share/asterism-tutor/log/tutor-YYYY-MM-DD.jsonl` (コンテナでは volume の `log/`) に残す。gem は消さない。
-  親はこれを読める (1 行 1 件の JSON。`ev` が `ask`・`llm`・`check`・`result`・`refused` など)。
+  親はこれを読める (1 行 1 件の JSON。`ev` が `ask`・`llm`・`check`・`retry`・`result`・`refused` など)。
 - **できることを親が決める**: 受け付ける端末 (`devices`)、1 日の回数と費用の上限、「作成」「修正してもらう」を止める。
   AI の役目と決まり (子ども向けの言葉づかい、プログラムの話以外は断る、AI であると言う、分からないことは
   分からないと言う) は `data/rules_ja.md` にあり、バンドルに入って毎回 LLM に渡る。
@@ -91,7 +91,9 @@ bundle exec exe/asterism-tutor --config tutor.toml --llm anthropic --model claud
 | `llm.model` | `claude-haiku-5-5` | `claude-sonnet-5-5` も選べる。単価は `llm.prices` |
 | `limits.per_device_per_day` | 50 | 端末ごとの 1 日の回数。超えると理由を返す |
 | `limits.cost_per_day_usd` | 1.0 | 全端末の 1 日の費用 (usage からの見積もり)。超えると理由を返す |
-| `limits.retries` | 2 | 検査に落ちたコードを LLM に直させる回数 |
+| `llm.max_tokens` | 32000 | 1 回の答えのトークン (考える分も含む。「作成」の答えはアプリの全体)。ストリーミングで受けるので、大きくしても他の設定は要らない |
+| `llm.timeout_s` | 300 | 1 回の答えの秒数 (調べ物も含む)。時間切れの呼び出しは、1 日の費用に一番多い場合 (指示の全部と、出力は `max_tokens`) で数える |
+| `limits.retries` | 2 | 使えない答え (検査に落ちたコード・`<code>` が無い・`max_tokens` で切れた) のとき、LLM に聞き直す回数。聞き直しでは、頼みをそのまま (使い方・子どもの文・文書) もう一度送り、避けることを決まりとして添える。落ちた答えは渡さず、説明は子どもの文書からの変更として書かせる (子どもはその答えを見ていない)。切れた答えは、文書の全体を短くまとめて書き直させる |
 | `modes.make` / `modes.fix` | true | 「作成」「修正してもらう」を止める |
 | `talk.turns` / `talk.forget_min` | 4 / 30 | 会話の続きに付ける往復の数と、忘れるまでの分 |
 | `store.result_hours` | 24 | 端末が取りに来ない結果を持つ時間 |

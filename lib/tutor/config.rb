@@ -44,9 +44,14 @@ module Tutor
       "llm" => {
         "provider" => "fake",          # "fake" or "anthropic"
         "model" => "claude-haiku-5-5",
-        "max_tokens" => 8000,
+        # The answer's thinking and text together. A whole app is rewritten in
+        # every "make" answer; 8000 cut apps of 5-6 KB (0.3.2). Streamed, so
+        # a large value needs no other setting (LLM::Anthropic).
+        "max_tokens" => 32_000,
         "effort" => "",                # "", "low", "medium", "high" ("": the model's default)
-        "timeout_s" => 120,
+        # One answer (its look-ups included). 32000 tokens at about 200 a
+        # second (claude-haiku-5-5) are some 160 s.
+        "timeout_s" => 300,
         # USD per million tokens, by model (for the daily cost limit)
         "prices" => {
           "claude-haiku-5-5" => { "input" => 0.10, "cache_write" => 0.125, "cache_read" => 0.01, "output" => 0.50 },

@@ -54,9 +54,14 @@ module Tutor
         effort = @cfg.dig("llm", "effort").to_s
         params[:output_config] = { effort: effort.to_sym } unless effort.empty?
         opts = timeout ? { request_options: { timeout: timeout.to_f } } : {}
-        msg = @client.messages.create(**params, **opts)
+        # Streamed: a whole app with the model's thinking can be tens of
+        # thousands of tokens (minutes), and the SDK refuses a plain request
+        # whose max_tokens may take over 10 minutes. The timeout is still the
+        # whole call's (the SDK's deadline covers the body too).
+        msg = @client.messages.stream(**params, **opts).accumulated_message
         text = msg.content.select { _1.type == :text }.map(&:text).join
-        calls = msg.content.select { _1.type == :tool_use }.map { { "id" => _1.id, "name" => _1.name, "input" => _1.input } }
+        calls = msg.content.select { _1.type == :tool_use }
+                           .map { { "id" => _1.id, "name" => _1.name, "input" => _1.input.is_a?(Hash) ? _1.input : {} } }
         u = msg.usage
         {
           "text" => text,
@@ -83,7 +88,7 @@ module Tutor
       def block_param(b)
         case b.type
         when :text then { type: "text", text: b.text }
-        when :tool_use then { type: "tool_use", id: b.id, name: b.name, input: b.input }
+        when :tool_use then { type: "tool_use", id: b.id, name: b.name, input: b.input.is_a?(Hash) ? b.input : {} }
         when :thinking then { type: "thinking", thinking: b.thinking, signature: b.signature }
         when :redacted_thinking then { type: "redacted_thinking", data: b.data }
         end
@@ -101,6 +106,11 @@ module Tutor
     #   [[wait N]]         waits N seconds first (up to 120; for trying a
     #                      device by hand: edit, kill the app, stop the gem)
     #   [[noapp]]          make: code without a FmrbApp class every time
+    #   [[cut]]            make/fix: the first answer is cut by max_tokens
+    #                      (an open <code>, stop "max_tokens")
+    #   [[cut_always]]     make/fix: every answer is cut
+    #   [[nocode_once]]    make/fix: the first answer is only an <explain>
+    #   [[llm_timeout]]    the call runs out of time (LLM::Error "timeout")
     # and, when the tools are offered (tool_choice "auto"):
     #   [[search TEXT]]    first round: search_source for TEXT
     #   [[read PATH]]      the round after the searches: read_source PATH
@@ -108,15 +118,20 @@ module Tutor
     # The answer after look-ups tells the first line of each tool result
     # ("(調べた: ...)"), so a test sees what came back.
     class Fake
-      attr_reader :calls
+      # seen: every call's messages and meta, for the tests to read
+      attr_reader :calls, :seen
 
       def initialize
         @calls = 0
+        @seen = []
         @lock = Mutex.new
       end
 
       def complete(system:, messages:, meta: {}, tools: nil, tool_choice: nil, timeout: nil)
-        @lock.synchronize { @calls += 1 }
+        @lock.synchronize do
+          @calls += 1
+          @seen << { messages: messages, meta: meta }
+        end
         last = messages.last[:content].to_s
         first_req = messages.reverse.find { _1[:role] == "user" && _1[:content].is_a?(String) && _1[:content].include?("<child>") }[:content].to_s
         child = first_req[%r{<child>\n(.*?)\n</child>}m, 1].to_s
@@ -124,6 +139,7 @@ module Tutor
         if (secs = child[/\[\[wait (\d+)\]\]/, 1])
           sleep [secs.to_i, 120].min
         end
+        raise Error.new("timeout", "the LLM did not answer in time") if child.include?("[[llm_timeout]]")
         history_turns = (messages.index { _1[:content].to_s.equal?(first_req) } || 0) / 2
         attempt = meta[:attempt].to_i
         start = messages.index { _1[:content].equal?(first_req) || _1[:content] == first_req } || 0
@@ -143,7 +159,13 @@ module Tutor
           seen = results.map { _1[:content].to_s.lines.first.to_s.strip }
           text = text.sub("<explain>", "<explain>(調べた: #{seen.join(' / ')}) ")
         end
-        { "text" => text, "usage" => usage.merge("out" => LLM.estimate(text)), "model" => "fake", "stop" => "end_turn",
+        stop = "end_turn"
+        if %w[make fix].include?(meta[:mode]) &&
+           (child.include?("[[cut_always]]") || (child.include?("[[cut]]") && attempt.zero?))
+          text = text[0, text.index("class ") + 40] # an open <code>, cut inside the class
+          stop = "max_tokens"
+        end
+        { "text" => text, "usage" => usage.merge("out" => LLM.estimate(text)), "model" => "fake", "stop" => stop,
           "content" => [{ type: "text", text: text }], "tool_calls" => [] }
       end
 
@@ -235,6 +257,9 @@ module Tutor
             elsif child.include?("[[nometa_once]]") && attempt.zero? then NOMETA_APP
             else APP
             end
+          if child.include?("[[nocode_once]]") && attempt.zero?
+            return "<explain>#{talk} どんなアプリにしたいか、もう少し教えてください。</explain>"
+          end
           "<explain>#{talk} #{mode == 'fix' ? '直しました' : '作りました'} (#{attempt + 1} 回目)。</explain>\n<code>\n#{code}</code>"
         end
       end
