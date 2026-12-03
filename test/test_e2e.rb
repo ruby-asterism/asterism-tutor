@@ -4,6 +4,7 @@ require "open3"
 require "fileutils"
 require_relative "sender"
 require_relative "sources_fixture"
+require_relative "stream_llm"
 
 # The gem as a process (exe/asterism-tutor, fake LLM) on a local router, called
 # by test/sender.rb the way a device will. `rake e2e` starts the router.
@@ -44,9 +45,9 @@ class TestE2E < Minitest::Test
     path
   end
 
-  def self.start(name, body)
+  def self.start(name, body, env: {})
     cfg = config(name, body)
-    _in, out, wait = Open3.popen2e("bundle", "exec", "ruby", EXE, "--config", cfg)
+    _in, out, wait = Open3.popen2e(env, "bundle", "exec", "ruby", EXE, "--config", cfg)
     line = nil
     t = Time.now
     until (line = out.gets).nil? || line.include?("asterism-tutor: model ")
@@ -507,6 +508,64 @@ class TestE2E < Minitest::Test
       gem.join(15)
     end
   end
+
+# --- a long streamed answer ---
+
+# The real LLM path (the SDK's stream) against a slow stream: the calls a
+# device makes meanwhile (status every second, with its 6 s limit) and
+# after (result and its pieces) are answered at once.
+def test_calls_answer_at_once_while_a_long_answer_streams
+  app = Tutor::LLM::Fake::APP
+  big = app.sub(/\nend\n\z/) { (0...150).map { "\n  # AI: Step #{_1}.\n  def step#{_1}\n    @clicks += #{_1}\n  end\n" }.join + "end\n" }
+  llm = StreamLLM.new(secs: 8, tail: "<code>\n#{big}</code>\n")
+  toml = <<~TOML
+    [network]
+    router = "#{ROUTER}"
+    node = "tutor-stream"
+    devices = ["fmruby-str001"]
+    [llm]
+    provider = "anthropic"
+    [sources]
+    enabled = false
+    [store]
+    log_dir = "#{WORK}/log_stream"
+    state_dir = "#{WORK}/state_stream"
+  TOML
+  gem = self.class.start("stream", toml, env: { "ANTHROPIC_API_KEY" => "test-key", "ANTHROPIC_BASE_URL" => llm.url })
+  begin
+    s = Sender.new(net("fmruby-str001"), "tutor-stream/tutor/helper", timeout: 6.0)
+    took = []
+    timed = lambda do |&blk|
+      t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      v = blk.call
+      took << Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+      v
+    end
+    tk = timed.call { s.ask(req("make", "ステップを足して").merge(s.send_doc(app))) }["ticket"]
+    states = []
+    loop do
+      st = timed.call { s.status(tk) }
+      states << st["state"]
+      break if %w[done failed cancelled].include?(st["state"])
+      flunk "still #{st['state']} after 40 s" if states.size > 40
+      sleep 1
+    end
+    assert_equal "done", states.last, log_records("stream").last.inspect
+    assert_operator states.count("thinking"), :>=, 5           # it was polled while streaming
+    r = timed.call { s.result(tk) }
+    assert_equal "doc", r["kind"], r.inspect
+    assert_operator r["pieces"], :>=, 2
+    doc = (0...r["pieces"]).map { |i| timed.call { s.result_piece(tk, i) }["text"] }.join
+    assert_equal big, doc
+    timed.call { s.ack(tk) }
+    assert_equal 1, llm.requests
+    assert_operator took.max, :<, 2.0, "the slowest call took #{took.max.round(3)} s"
+  ensure
+    Process.kill("TERM", gem.pid) rescue nil
+    gem.join(15)
+    llm.close
+  end
+end
 
   # --- the record ---
 
