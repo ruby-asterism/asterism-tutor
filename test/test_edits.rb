@@ -98,12 +98,23 @@ class TestEdits < Minitest::Test
 
   def run_req(text, mode: "make", doc: nil)
     req = { "mode" => mode, "text" => text, "fw" => "3.1.0" }
-    req["doc_text"] = doc if doc
+    req.merge!(send_doc(doc)) if doc
     id = @srv.helper.ask(req, from: "d1")["ticket"]
     assert id
     t0 = Time.now
     sleep 0.05 until %w[done failed].include?(@srv.store.ticket(id)["state"]) || Time.now - t0 > 20
     [id, @srv.helper.result(id, from: "d1")]
+  end
+
+  # Inline when it fits the piece hello gives, else in pieces (as the device).
+  def send_doc(doc)
+    h = @srv.helper
+    return { "doc_text" => doc } if doc.bytesize <= h.piece_max
+    id = h.doc_begin(doc.bytesize, from: "d1")["doc"]
+    pieces = []
+    doc.each_line { |l| pieces.empty? || pieces.last.bytesize + l.bytesize > h.piece_max ? pieces << l.dup : pieces.last << l }
+    pieces.each_with_index { |p, i| assert h.doc_piece(id, i, p, from: "d1")["have"] }
+    { "doc" => id }
   end
 
   def recs(id, ev) = @srv.log.records.select { _1["ticket"] == id && _1["ev"] == ev }

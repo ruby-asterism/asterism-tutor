@@ -25,6 +25,7 @@ module Tutor
       "ASTERISM_TUTOR_STATE_DIR" => ["store", "state_dir", :s],
       "ASTERISM_TUTOR_MAKE" => ["modes", "make", :b],
       "ASTERISM_TUTOR_FIX" => ["modes", "fix", :b],
+      "ASTERISM_TUTOR_PIECE" => ["store", "piece", :i],
       "ASTERISM_TUTOR_STOP_GRACE" => ["jobs", "stop_grace_s", :f],
       "ASTERISM_TUTOR_SOURCES" => ["sources", "enabled", :b],
       "ASTERISM_TUTOR_SOURCES_DIR" => ["sources", "dir", :s],
@@ -76,7 +77,12 @@ module Tutor
         "log_dir" => "~/.local/share/asterism-tutor/log",
         "state_dir" => "~/.local/share/asterism-tutor/state", # the tickets and the status
         "doc_max" => 65_536,
-        "piece" => 8192,
+        # The piece of a document in one call, each way (doc_piece,
+        # result_piece; the device takes what hello gives, up to 8192). 1536
+        # keeps a piece with its call in one zenoh batch of the device (2048
+        # bytes): a slow or lossy path to the device then loses less to a
+        # call that runs out of its 6 s. 8192 until 0.4.0.
+        "piece" => 1536,
         "text_max" => 2048,
         "error_max" => 1024
       },

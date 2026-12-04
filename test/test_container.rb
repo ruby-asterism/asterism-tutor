@@ -34,7 +34,8 @@ class TestContainer < Minitest::Test
     "ASTERISM_TUTOR_STOP_GRACE" => "3",
     "ASTERISM_TUTOR_SOURCES" => "off",
     "ASTERISM_TUTOR_SOURCES_DIR" => "/sources",
-    "ASTERISM_TUTOR_LOOKUP_ROUNDS" => "2"
+    "ASTERISM_TUTOR_LOOKUP_ROUNDS" => "2",
+    "ASTERISM_TUTOR_PIECE" => "4096"
   }.freeze
 
   def test_every_setting_from_the_environment
@@ -54,8 +55,17 @@ class TestContainer < Minitest::Test
     assert_equal false, c.dig("sources", "enabled")
     assert_equal "/sources", c.sources_dir
     assert_equal 2, c.dig("lookup", "rounds")
+    assert_equal 4096, c.dig("store", "piece")
     assert_equal "AI helper", c.dig("network", "name")        # not in the environment: the default
     assert_equal ENV_ALL.keys.sort, Tutor::Config::ENV_KEYS.keys.sort
+  end
+
+  # The piece size hello gives: 1536 by default, held where the device can
+  # take it (up to 8192).
+  def test_piece_size
+    assert_equal 1536, Tutor::Helper.piece_size(Tutor::Config.load(nil, {}, env: {}))
+    assert_equal 8192, Tutor::Helper.piece_size(Tutor::Config.load(nil, {}, env: { "ASTERISM_TUTOR_PIECE" => "20000" }))
+    assert_equal 256, Tutor::Helper.piece_size(Tutor::Config.load(nil, {}, env: { "ASTERISM_TUTOR_PIECE" => "10" }))
   end
 
   def test_options_over_environment_over_file_over_defaults

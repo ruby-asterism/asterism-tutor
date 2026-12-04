@@ -399,7 +399,7 @@ module Tutor
     end
 
     def pieces(text)
-      size = @cfg.dig("store", "piece").to_i
+      size = Helper.piece_size(@cfg)
       out = []
       cur = +""
       text.each_line do |l|

@@ -136,7 +136,7 @@ class TestE2E < Minitest::Test
     h = sender("fmruby-aaa001").hello
     assert h["ok"]
     assert_equal %w[ask hint make fix], h["modes"]
-    assert_equal 8192, h["piece"]
+    assert_equal 1536, h["piece"]
     assert_equal "test helper", h["name"]
   end
 
@@ -282,29 +282,48 @@ class TestE2E < Minitest::Test
     "class Big < FmrbApp\n  def on_create\n#{body}  end\nend\n"
   end
 
-  def test_document_in_8kb_pieces
+  # Pieces of the size hello gives (1536 by default) both ways, and the
+  # calls that move them in the records (sizes only, no content).
+  def test_document_in_pieces_both_ways_and_recorded
     doc = big_doc
     assert_operator doc.bytesize, :>, 20_000
     s = sender("fmruby-aaa001")
     part = s.send_doc(doc)
     assert part["doc"], "sent in pieces"
+    sent = log_records.select { _1["ev"] == "doc_piece" && _1["doc"] == part["doc"] }
+    assert_operator sent.size, :>=, doc.bytesize / 1536
+    assert(sent.all? { _1["bytes"] <= 1536 && _1["ms"].is_a?(Numeric) && !_1.key?("text") })
+    assert_equal doc.bytesize, sent.last["have"]
+    assert_equal doc.bytesize, log_records.find { _1["ev"] == "doc_begin" && _1["doc"] == part["doc"] }["bytes"]
     tk = s.ask(req("hint", "どう?", "cy" => 300).merge(part))["ticket"]
     s.wait(tk)
     r = s.fetch(tk)
     assert_equal "hint", r["kind"], r.inspect
-    assert_operator r["pieces"], :>=, 3
+    assert_operator r["pieces"], :>=, r["doc_bytes"] / 1536
     assert_equal doc, C.strip_ai(r["doc"])
     # the hint goes above the cursor's line (cy 300 is 0-based: line 301, @v299)
     assert_includes r["doc"], "    # AI: ここで何をしたいかを考えてみよう。\n    @v299 = 299"
     s.ack(tk)
     log = log_records.find { _1["ev"] == "ask" && _1["ticket"] == tk }
     assert_equal doc, log["doc_sent"]
+    fetched = log_records.select { _1["ev"] == "fetch" && _1["ticket"] == tk }
+    res = fetched.find { _1["call"] == "result" }
+    assert_equal ["done", "hint", r["pieces"]], res.values_at("state", "kind", "pieces")
+    ps = fetched.select { _1["call"] == "result_piece" }
+    assert_equal (0...r["pieces"]).to_a, ps.map { _1["i"] }
+    assert(ps.all? { _1["bytes"].between?(1, 1536) && _1["of"] == r["pieces"] && !_1.key?("text") })
+    assert_equal r["doc"].bytesize, ps.sum { _1["bytes"] }
+    assert(log_records.any? { _1["ev"] == "ack" && _1["ticket"] == tk && !_1.key?("error") })
+    s.result_piece(tk, 999)
+    miss = log_records.reverse.find { _1["ev"] == "fetch" && _1["ticket"] == tk && _1["i"] == 999 }
+    assert_equal "not_found", miss["error"]
   end
 
   def test_doc_limits
     s = sender("fmruby-aaa001")
     assert_equal "too_large", s.doc_begin(70_000)["error"]
-    assert_equal "bad_request", s.ask(req("hint", "x", "doc_text" => "a" * 9000))["error"]
+    assert_equal "bad_request", s.ask(req("hint", "x", "doc_text" => "a" * 1537))["error"]
+    assert_equal "too_large", s.doc_piece(s.doc_begin(2000)["doc"], 0, "a" * 1537)["error"]
     id = s.doc_begin(10)["doc"]
     s.doc_piece(id, 0, "abc")
     assert_includes s.ask(req("hint", "x", "doc" => id))["message"], "3 of 10"

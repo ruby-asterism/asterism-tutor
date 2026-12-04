@@ -27,6 +27,9 @@ Asterism で頼みを受け、LLM を呼び、コードを検査して返す CRu
   親はこれを読める (1 行 1 件の JSON。`ev` が `ask`・`llm`・`check`・`retry`・`edits_fallback`・`result`・`refused` など)。
   `<edit>` で答えさせたときは、`llm` と `check` に頼んだ形 (`form`: `edits` か `code`)、`check` に答えの `<edit>` の数と
   入らなかったもの、`result` の `used` に入れた数・入らなかった答えの数・最後に全体を書かせたか (`fallback`) が残る。
+  文書を運ぶ呼び出しも中身なしで残し、届かなかった答えがどこで止まったかが分かる: 送られてくる側の `doc_begin`・`doc_piece`
+  (バイト数・片の番号)、受け取りの `fetch` (`result` と `result_piece` の呼び出しごと。ticket・片の番号・バイト数) と `ack`。
+  どれも `ms` (ホストが返事を作るのにかかった時間) と、断ったときは `error` が付く。
 - **できることを親が決める**: 受け付ける端末 (`devices`)、1 日の回数と費用の上限、「作成」「修正してもらう」を止める。
   AI の役目と決まり (子ども向けの言葉づかい、プログラムの話以外は断る、AI であると言う、分からないことは
   分からないと言う) は `data/rules_ja.md` にあり、バンドルに入って毎回 LLM に渡る。
@@ -129,7 +132,7 @@ bundle exec exe/asterism-tutor --config tutor.toml --llm anthropic --model claud
 |---|---|---|
 | `hello(info)` | `{"fw", "lang", "host"}` | `{"ok", "modes", "piece", "doc_max", "used", "max", "name"}` |
 | `doc_begin(bytes)` | 文書のバイト数 | `{"doc" => id}` |
-| `doc_piece(doc, i, text)` | 片の番号 (0 から) と片 (8 KB まで) | `{"have" => 受け取ったバイト数}` |
+| `doc_piece(doc, i, text)` | 片の番号 (0 から) と片 (hello の `piece` バイトまで) | `{"have" => 受け取ったバイト数}` |
 | `ask(req)` | 下 | `{"ticket" => id}` |
 | `status(ticket)` | | `{"state", "message"}` (`queued`・`thinking`・`checking`・`done`・`failed`・`cancelled`) |
 | `result(ticket)` | | `{"kind" => "answer"/"hint"/"doc", "explain", "hints", "left_out", "doc_bytes", "pieces", "base_ver", "bundle"}`。失敗は `{"error", "message"}` |
@@ -138,7 +141,7 @@ bundle exec exe/asterism-tutor --config tutor.toml --llm anthropic --model claud
 | `cancel(ticket)` / `ack(ticket)` / `new_talk()` | | `{"ok" => true}` |
 | `pending()` | | `[[ticket, state], ...]` (この端末宛ての、まだ `ack` していないもの) |
 
-`req`: `{"mode" => "ask"/"hint"/"make"/"fix", "text", "doc" => id か "doc_text" => 文書 (8 KB まで), "file", "ver", "cy", "cx", "error", "fw", "lang"}`。
+`req`: `{"mode" => "ask"/"hint"/"make"/"fix", "text", "doc" => id か "doc_text" => 文書 (`piece` バイトまで), "file", "ver", "cy", "cx", "error", "fw", "lang"}`。
 「修正」をヒントで頼むときは `mode: "hint"` に `error` を付ける。
 
 ## 試験

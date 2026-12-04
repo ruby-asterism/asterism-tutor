@@ -34,7 +34,11 @@ device (AI Helper app) --Asterism router--> asterism-tutor (this gem) --> the LL
   `edits_fallback`, `result`, `refused` and so on). With edits, `llm` and `check` say the form
   asked for (`form`: `edits` or `code`), `check` the edits in the answer and those that did not
   fit, and `result`'s `used` the edits put in, the answers whose edits did not fit and whether
-  the whole document was asked for at last (`fallback`).
+  the whole document was asked for at last (`fallback`). The calls that move a document
+  are recorded too, without their content, so a lost answer shows where it stopped:
+  `doc_begin` and `doc_piece` on the way in (bytes, the piece's number), `fetch` for each
+  `result` and `result_piece` call (the ticket, the piece's number and bytes) and `ack`; each
+  with `ms`, the time the helper took to answer, and `error` when it refused.
 - **The parent decides what is allowed**: the devices that may ask (`devices`), the daily
   limits on requests and cost, and whether "make" and "fix it for me" are on. The AI's role
   and rules (words a child can read, refuse anything that is not about programming, say that
@@ -169,7 +173,7 @@ an exception but `{"error" => kind, "message" => text for the child}`.
 |---|---|---|
 | `hello(info)` | `{"fw", "lang", "host"}` | `{"ok", "modes", "piece", "doc_max", "used", "max", "name"}` |
 | `doc_begin(bytes)` | the document's size in bytes | `{"doc" => id}` |
-| `doc_piece(doc, i, text)` | the piece's number (from 0) and the piece (up to 8 KB) | `{"have" => bytes received}` |
+| `doc_piece(doc, i, text)` | the piece's number (from 0) and the piece (up to `piece` bytes, from hello) | `{"have" => bytes received}` |
 | `ask(req)` | below | `{"ticket" => id}` |
 | `status(ticket)` | | `{"state", "message"}` (`queued`, `thinking`, `checking`, `done`, `failed`, `cancelled`) |
 | `result(ticket)` | | `{"kind" => "answer"/"hint"/"doc", "explain", "hints", "left_out", "doc_bytes", "pieces", "base_ver", "bundle"}`; a failure is `{"error", "message"}` |
@@ -178,7 +182,7 @@ an exception but `{"error" => kind, "message" => text for the child}`.
 | `cancel(ticket)` / `ack(ticket)` / `new_talk()` | | `{"ok" => true}` |
 | `pending()` | | `[[ticket, state], ...]` (this device's results it has not `ack`ed) |
 
-`req`: `{"mode" => "ask"/"hint"/"make"/"fix", "text", "doc" => id or "doc_text" => document (up to 8 KB), "file", "ver", "cy", "cx", "error", "fw", "lang"}`.
+`req`: `{"mode" => "ask"/"hint"/"make"/"fix", "text", "doc" => id or "doc_text" => document (up to `piece` bytes), "file", "ver", "cy", "cx", "error", "fw", "lang"}`.
 A fix asked for as hints is `mode: "hint"` with `error`.
 
 ## Tests

@@ -47,7 +47,7 @@ result_hours = 24                  # results kept for a device that went away
 log_dir = "~/.local/share/asterism-tutor/log"
 state_dir = "~/.local/share/asterism-tutor/state"   # results not fetched yet, status.json
 doc_max = 65536
-piece = 8192
+piece = 1536                       # bytes of a document in one call, each way (up to 8192; the device takes what hello says)
 
 [bundle]
 dir = ""                           # "" = made from the sources (or the bundles in the gem); a dir = your own bundles

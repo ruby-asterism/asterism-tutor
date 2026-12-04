@@ -39,9 +39,18 @@ class Sender
 
   def hello(info = { "fw" => "3.1.0", "lang" => "ja", "host" => "cruby" }) = @proxy.hello(info)
 
+  # The piece size the helper gives in hello, as the device takes it (up to
+  # 8192; 8192 when hello is refused).
+  def piece
+    @piece ||= begin
+      p = @proxy.hello({ "fw" => "3.1.0", "lang" => "ja", "host" => "cruby" })["piece"].to_i
+      p.positive? && p < 8192 ? p : 8192
+    end
+  end
+
   # The document's part of a request: inline when it fits one piece, else in
   # pieces first (cut on line boundaries, like the device will).
-  def send_doc(text, piece: 8192)
+  def send_doc(text, piece: self.piece)
     return {} if text.nil?
     return { "doc_text" => text } if text.bytesize <= piece
     r = @proxy.doc_begin(text.bytesize)

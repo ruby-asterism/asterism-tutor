@@ -16,7 +16,14 @@ module Tutor
       @jobs = jobs
     end
 
-    def piece_max = @cfg.dig("store", "piece").to_i
+    # The piece size this host gives the device in hello (store.piece): what
+    # it sends in one doc_piece and gets in one result_piece. The device
+    # takes any size up to 8192 (its own limit).
+    def piece_max = Helper.piece_size(@cfg)
+    def self.piece_size(cfg) = cfg.dig("store", "piece").to_i.clamp(PIECE_MIN, PIECE_MAX)
+
+    PIECE_MIN = 256
+    PIECE_MAX = 8192
     def doc_max = @cfg.dig("store", "doc_max").to_i
 
     def not_allowed(from, what)
@@ -25,6 +32,17 @@ module Tutor
     end
 
     def allowed?(from) = @cfg.device_allowed?(from.to_s)
+
+    def mono = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    # A record of a call that moves a document or an answer (the fetch side
+    # and the upload): where a lost answer stopped. No content, only sizes,
+    # and how long the helper took to answer (ms).
+    def record(ev, from, t0, out, **fields)
+      fields[:error] = out["error"] if out.is_a?(Hash) && out["error"]
+      @log.write(ev, device: from, **fields.compact, ms: ((mono - t0) * 1000).round(1))
+      out
+    end
 
     def str(v)
       v.is_a?(String) ? v.dup.force_encoding("UTF-8").scrub : nil
@@ -40,13 +58,24 @@ module Tutor
 
     def doc_begin(bytes, from:)
       return not_allowed(from, "doc_begin") unless allowed?(from)
-      return { "error" => "bad_request", "message" => "bytes" } unless bytes.is_a?(Integer) && bytes >= 0
-      return { "error" => "too_large", "message" => "文書が大きすぎます (#{doc_max} バイトまで)。" } if bytes > doc_max
-      { "doc" => @store.new_doc(from, bytes) }
+      t0 = mono
+      out =
+        if !(bytes.is_a?(Integer) && bytes >= 0) then { "error" => "bad_request", "message" => "bytes" }
+        elsif bytes > doc_max then { "error" => "too_large", "message" => "文書が大きすぎます (#{doc_max} バイトまで)。" }
+        else { "doc" => @store.new_doc(from, bytes) }
+        end
+      record(:doc_begin, from, t0, out, doc: out["doc"], bytes: bytes.is_a?(Integer) ? bytes : nil, piece: piece_max)
     end
 
     def doc_piece(doc, i, text, from:)
       return not_allowed(from, "doc_piece") unless allowed?(from)
+      t0 = mono
+      out = take_piece(doc, i, text, from)
+      record(:doc_piece, from, t0, out, doc: doc.is_a?(String) ? doc : nil, i: i.is_a?(Integer) ? i : nil,
+                                        bytes: text.is_a?(String) ? text.bytesize : nil, have: out["have"])
+    end
+
+    def take_piece(doc, i, text, from)
       text = str(text)
       return { "error" => "bad_request", "message" => "piece" } unless doc.is_a?(String) && i.is_a?(Integer) && i >= 0 && text
       return { "error" => "too_large", "message" => "片は #{piece_max} バイトまで" } if text.bytesize > piece_max
@@ -115,7 +144,14 @@ module Tutor
 
     def result(ticket, from:)
       return not_allowed(from, "result") unless allowed?(from)
+      t0 = mono
       t = @store.ticket_of(from, ticket)
+      out = result_of(t)
+      record(:fetch, from, t0, out, call: "result", ticket: ticket.to_s, state: t && t["state"], kind: out["kind"],
+                                    pieces: out["pieces"], doc_bytes: out["doc_bytes"])
+    end
+
+    def result_of(t)
       return { "error" => "not_found", "message" => "その番号の頼みはありません。" } unless t
       case t["state"]
       when "done" then t["result"]
@@ -127,11 +163,16 @@ module Tutor
 
     def result_piece(ticket, i, from:)
       return not_allowed(from, "result_piece") unless allowed?(from)
+      t0 = mono
       t = @store.ticket_of(from, ticket)
-      return { "error" => "not_found" } unless t && t["state"] == "done"
-      ps = t["doc_pieces"] || []
-      return { "error" => "not_found", "message" => "no piece #{i}" } unless i.is_a?(Integer) && i >= 0 && i < ps.size
-      { "i" => i, "text" => ps[i] }
+      ps = t && t["state"] == "done" ? t["doc_pieces"] || [] : nil
+      out =
+        if ps.nil? then { "error" => "not_found" }
+        elsif !(i.is_a?(Integer) && i >= 0 && i < ps.size) then { "error" => "not_found", "message" => "no piece #{i}" }
+        else { "i" => i, "text" => ps[i] }
+        end
+      record(:fetch, from, t0, out, call: "result_piece", ticket: ticket.to_s, i: i.is_a?(Integer) ? i : nil,
+                                    of: ps&.size, bytes: out["text"]&.bytesize)
     end
 
     # doc: {"doc" => id from doc_begin} or {"doc_text" => text}, and "ver".
@@ -163,7 +204,9 @@ module Tutor
 
     def ack(ticket, from:)
       return not_allowed(from, "ack") unless allowed?(from)
-      @store.ack(from, ticket) ? { "ok" => true } : { "error" => "not_found" }
+      t0 = mono
+      out = @store.ack(from, ticket) ? { "ok" => true } : { "error" => "not_found" }
+      record(:ack, from, t0, out, ticket: ticket.to_s)
     end
 
     def new_talk(from:)
