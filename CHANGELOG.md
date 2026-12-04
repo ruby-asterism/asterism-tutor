@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.1
+
+- The piece of a document in one call (`store.piece`, given to the device in `hello`) is 1536
+  bytes by default (was 8192), both ways: the document a device sends (`doc_piece`, and
+  `doc_text` inline) and the answer it fetches (`result_piece`). A piece and its call then fit
+  in one zenoh batch of the device (2048 bytes), so a slow path to the device has less to carry
+  in each call before the device's 6 s limit. A 10 KB document is 7 calls instead of 2. The
+  device takes any size it is given (up to 8192); its calls and the answers are unchanged.
+  `ASTERISM_TUTOR_PIECE` sets it; it is held between 256 and 8192.
+- The calls that move a document are recorded (without content): `doc_begin`, `doc_piece`,
+  `fetch` (`call` `result` or `result_piece`: the ticket, the piece's number, its bytes and how
+  many there are) and `ack`, each with `ms` (the time the helper took) and `error` when it
+  refused. A lost answer shows where it stopped.
+
 ## 0.4.0
 
 - "Make" and "fix it for me" on a document the device sent: the LLM writes only the changes,

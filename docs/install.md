@@ -156,10 +156,10 @@ and `:latest`; amd64), built by the repository's CI from the tag
 `v<version>`. It holds the gem with its knowledge bundle and rules.
 
 ```
-./update.sh 0.4.0         # checks out v0.4.0, pulls its image and starts it
+./update.sh 0.4.1         # checks out v0.4.1, pulls its image and starts it
 ```
 
-By hand, the same is `git checkout v0.4.0`, `TUTOR_VERSION=0.4.0` in
+By hand, the same is `git checkout v0.4.1`, `TUTOR_VERSION=0.4.1` in
 `.env`, then `docker compose pull && docker compose up -d`.
 
 ### Building the image yourself
@@ -170,7 +170,7 @@ docker compose up -d
 ```
 
 Give it a name of your own in `.env` first (`TUTOR_IMAGE=asterism-tutor-local`),
-so a later pull does not replace it. `./update.sh --build 0.4.0` does the
+so a later pull does not replace it. `./update.sh --build 0.4.1` does the
 same from the version's tag.
 
 ## 6. Check
@@ -178,10 +178,10 @@ same from the version's tag.
 ```
 docker compose ps                                   # tutor: running (healthy)
 docker compose exec tutor bundle exec exe/asterism-tutor status
-      # asterism-tutor 0.4.0 tutor/tutor/helper: up, joined to tls/zenohd:7448 (... 0 working, today 0 requests, $0.0000,
+      # asterism-tutor 0.4.1 tutor/tutor/helper: up, joined to tls/zenohd:7448 (... 0 working, today 0 requests, $0.0000,
       #   sources develop@0123456789ab (fetched ..., checked ...))
 docker compose logs --tail 5 tutor
-      # asterism-tutor 0.4.0: tutor/tutor/helper on tls/zenohd:7448 (llm: anthropic)
+      # asterism-tutor 0.4.1: tutor/tutor/helper on tls/zenohd:7448 (llm: anthropic)
       # asterism-tutor: model claude-haiku-5-5, 50 requests a device a day, $1.0 a day in all
 ```
 
