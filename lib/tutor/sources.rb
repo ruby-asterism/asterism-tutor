@@ -15,7 +15,7 @@ module Tutor
   # branch (develop). Each ref is a snapshot of its own on disk:
   #   <dir>/core/<ref>@<commit>/       a checkout
   #   <dir>/asterism/<branch>@<commit>/
-  #   <dir>/bundles/<ref>@<core>-<asterism>/
+  #   <dir>/bundles/<ref>@<core>-<asterism>-<recipe>/   (recipe: the gem's own part, BundleMaker.recipe)
   #   <dir>/state.json                 the current snapshot of each ref, the tags
   # A new commit is cloned beside the old one and swapped in when ready, so a
   # request keeps the snapshot it started with (acquire / release); an old
@@ -30,7 +30,7 @@ module Tutor
     # A ref's snapshot: the dirs are absolute.
     Snapshot = Struct.new(:ref, :fw, :core, :core_commit, :asterism, :asterism_commit, :bundle, :fetched_at, :checked_at,
                           keyword_init: true) do
-      def key = "#{ref}@#{core_commit}-#{asterism_commit}"
+      def key = "#{ref}@#{core_commit}-#{asterism_commit}-#{File.basename(bundle.to_s)}"
       def to_h_rel(base) = to_h.to_h { |k, v| [k.to_s, v.is_a?(String) && v.start_with?("#{base}/") ? v.delete_prefix("#{base}/") : v] }
     end
 
@@ -188,7 +188,8 @@ module Tutor
         old = @lock.synchronize { @snaps[ref] }
         core_c = remote_commit(url("core"), ref)
         ast_c = remote_commit(url("asterism"), asterism_branch)
-        if old && old.core_commit == core_c && old.asterism_commit == ast_c && File.directory?(old.bundle)
+        bundle = File.join(@dir, "bundles", "#{ref}@#{core_c[0, 12]}-#{ast_c[0, 12]}-#{BundleMaker.recipe}")
+        if old && old.core_commit == core_c && old.asterism_commit == ast_c && old.bundle == bundle && File.directory?(bundle)
           @lock.synchronize do
             old.checked_at = now_s
             @errors.delete(ref)
@@ -199,7 +200,6 @@ module Tutor
         core = checkout("core", url("core"), ref, core_c, core_paths)
         ast = checkout("asterism", url("asterism"), asterism_branch, ast_c, BundleMaker::ASTERISM_PATHS)
         fw = BundleMaker.core_version(core) || ref
-        bundle = File.join(@dir, "bundles", "#{ref}@#{core_c[0, 12]}-#{ast_c[0, 12]}")
         unless File.file?(File.join(bundle, "manifest.json"))
           tmp = "#{bundle}.tmp#{Process.pid}"
           BundleMaker.make(core: core, asterism: ast, out: tmp, fw: fw,

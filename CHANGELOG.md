@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.2
+
+- What the LLM is told about `Regexp` follows the device's firmware version: from 3.7.0 it is
+  there (the rules say how to use it, and the check lets it through), before that it is not.
+  The text for an older device is the same as before, byte for byte.
+- A bundle on disk is made again when the gem's own part of it changed (the rules, the app
+  guide, the maker). It was made again only when a source repository had a new commit.
+
 ## 0.4.1
 
 - The piece of a document in one call (`store.piece`, given to the device in `hello`) is 1536

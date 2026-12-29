@@ -1,3 +1,4 @@
+require "digest"
 require "json"
 require "fileutils"
 require "time"
@@ -13,7 +14,8 @@ module Tutor
   #             gem keeps a copy in data/app_guide.md)
   #
   # What goes in (report a0.md 6.2):
-  #   rules_ja.md    the gem's own rules for talking with a child (data/rules_ja.md)
+  #   rules_ja.md    the gem's own rules for talking with a child (data/rules_ja.md),
+  #                  its line on Regexp by the firmware version (REGEXP_RULE)
   #   app_guide.md   the skill fmrb-app-new (without its "when done" part, which is about the sim)
   #   api.rbs        sig/*.rbs: signature lines with a one-line English summary.
   #                  Methods marked %a{fmrb.internal} stay: the mark means "not on
@@ -109,7 +111,48 @@ module Tutor
        { nodes: %w[PreExecutionNode PostExecutionNode FlipFlopNode AliasGlobalVariableNode] }]
     ].freeze
 
+    # Regexp came to the devices that have the AI Helper with 3.7.0. The
+    # feature table is of one version of the application VM only, so the rows
+    # on Regexp follow the device's version, not the table.
+    REGEXP_SINCE = Gem::Version.new("3.7.0")
+    REGEXP_ROWS = [
+      ["regexp_literal", "Regexp literal and =~", "ng", "NameError: uninitialized constant Regexp"],
+      ["regexp_class", "Regexp.new / match?", "ng", "NameError: uninitialized constant Regexp"],
+      ["string_scan_regexp", "scan with a regexp", "ng", "NameError: uninitialized constant Regexp"]
+    ].freeze
+    REGEXP_MARK = "<!-- regexp -->\n".freeze # its place in data/rules_ja.md
+    REGEXP_RULE = {
+      false => <<~MD.gsub(/^/, "  "),
+        特に、正規表現 (Regexp、`=~`、`/.../`) は無い。文字列は `index`・`start_with?`・`split`・`sub` (文字列で) で扱う。
+      MD
+      true => <<~MD.gsub(/^/, "  ")
+        正規表現 (Regexp、`=~`、`/.../`) は使える。api.rbs に載っていないときや「無い」と書いてあるときも、こちらが正しい。
+        ただし `\\w`・`\\d` は半角の文字だけに合い、`\\p{...}` は無い。文字列の `scan`・`match`・`match?`・`=~` は、アプリが `/.../` を
+        1 度使うまで無いので、必ず `/.../` を渡す (文字列を渡さない)。簡単な探し方なら `index`・`start_with?`・`split` で足りる。
+      MD
+    }.freeze
+
     module_function
+
+    # Whether the device's Ruby has Regexp. A version that cannot be read
+    # counts as an old one: what is written without Regexp runs on both.
+    def regexp?(fw)
+      Gem::Version.correct?(fw.to_s) && !fw.to_s.empty? && Gem::Version.new(fw.to_s).release >= REGEXP_SINCE
+    end
+
+    def rules(fw)
+      text = File.read(File.join(DATA, "rules_ja.md"))
+      raise "data/rules_ja.md: no place for the line on Regexp" unless text.include?(REGEXP_MARK)
+      text.sub(REGEXP_MARK) { REGEXP_RULE[regexp?(fw)] }
+    end
+
+    # Changes when the gem's own part of a bundle does (its texts, this file),
+    # so that a bundle on disk made by another version of the gem is made again.
+    def recipe
+      @recipe ||= Digest::SHA256.hexdigest(
+        [__FILE__, File.join(DATA, "rules_ja.md"), File.join(DATA, "app_guide.md")].map { File.binread(_1) }.join("\0")
+      )[0, 8]
+    end
 
     def est_tokens(text)
       t = text.dup.force_encoding("UTF-8").scrub("")
@@ -140,12 +183,12 @@ module Tutor
       FileUtils.mkdir_p(File.join(out, "templates"))
       FileUtils.mkdir_p(File.join(out, "samples"))
 
-      FileUtils.cp(File.join(DATA, "rules_ja.md"), File.join(out, "rules_ja.md"))
+      File.write(File.join(out, "rules_ja.md"), rules(fw))
       File.write(File.join(out, "app_guide.md"), app_guide || app_guide_copy)
       File.write(File.join(out, "api.rbs"), api_rbs(core))
       Dir[File.join(core, "flash/lib/templates/*.rb")].sort.each { FileUtils.cp(_1, File.join(out, "templates")) }
 
-      rows, checks = pitfalls(File.read(File.join(asterism, "docs/ruby_features.md")))
+      rows, checks = pitfalls(File.read(File.join(asterism, "docs/ruby_features.md")), regexp: regexp?(fw))
       File.write(File.join(out, "pitfalls.tsv"),
                  "# id\twhat\tapp VM (ng: missing or does not compile, differs: runs but gives another answer)\t" \
                  "the error the probe gave (what exactly is missing)\n" +
@@ -215,7 +258,8 @@ module Tutor
     end
 
     # [rows of pitfalls.tsv, checks of checks.json] from asterism's feature table.
-    def pitfalls(feature_md)
+    # regexp: whether the device has Regexp (the table's rows on it are not used then).
+    def pitfalls(feature_md, regexp: false)
       # The error each probe gave on the application VM (the list under the table):
       # it tells what exactly is missing (kernel_rand: only the constant Random).
       why = {}
@@ -231,10 +275,18 @@ module Tutor
         status = cells[9].delete("*") # the "app VM std" column
         next unless %w[ng differs].include?(status)
         id = cells[1][/`([^`]+)`/, 1]
+        next if regexp && REGEXP_ROWS.any? { |r| r[0] == id }
         desc = cells[1].sub(/`[^`]+`\s*/, "")
         rows << [id, desc, status, why[id].to_s]
         pat = PATTERNS[id]
         checks << { "id" => id, "what" => desc, "status" => status }.merge(pat.transform_keys(&:to_s)) if pat && !pat.empty?
+      end
+      # A table that has moved on to a VM with Regexp: the older devices still lack it.
+      (regexp ? [] : REGEXP_ROWS).each do |id, desc, status, err|
+        next if rows.any? { _1[0] == id }
+        rows << [id, desc, status, err]
+        pat = PATTERNS[id]
+        checks << { "id" => id, "what" => desc, "status" => status }.merge(pat.transform_keys(&:to_s)) unless pat.empty?
       end
       SKILL_ROWS.each do |id, desc, status, pat|
         rows << [id, desc, status, ""]

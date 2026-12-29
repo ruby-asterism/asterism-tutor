@@ -97,6 +97,52 @@ class TestSources < Minitest::Test
 
   # --- updates under a request ---
 
+  # --- Regexp by the device's version ---
+
+  def test_regexp_follows_the_firmware_version
+    { "3.0.0" => false, "3.1.0" => false, "3.6.0" => false, "3.7.0" => true, "3.10.0" => true,
+      "" => false, "dev" => false, "3.7.0-rc1" => true }.each do |fw, there|
+      assert_equal there, Tutor::BundleMaker.regexp?(fw), fw.inspect
+    end
+    snap = sources.refresh("develop")
+    ids = %w[regexp_literal regexp_class string_scan_regexp]
+    old = make_for(snap, "3.1.0")
+    new = make_for(snap, "3.9.0")
+    assert_includes old[:rules], "は無い。文字列は `index`"
+    assert_includes new[:rules], "は使える"
+    assert_includes new[:rules], "`\\p{...}` は無い"
+    [old, new].each { refute_includes _1[:rules], "<!-- regexp -->" }
+    assert_equal ids.sort, old[:rows] & ids.sort
+    assert_empty new[:rows] & ids
+    assert_equal %w[regexp_class regexp_literal], old[:checks] & ids.sort
+    assert_empty new[:checks] & ids
+    # a feature table of a VM that has Regexp says nothing of the older devices
+    table = SourcesFixture::FEATURES.lines.reject { _1.include?("regexp") }.join
+    assert_equal ids, Tutor::BundleMaker.pitfalls(table).first.map(&:first) & ids
+  end
+
+  def make_for(snap, fw)
+    out = File.join(@work, "made-#{fw}")
+    Tutor::BundleMaker.make(core: snap.core, asterism: snap.asterism, out: out, fw: fw)
+    { rules: File.read(File.join(out, "rules_ja.md")),
+      rows: File.readlines(File.join(out, "pitfalls.tsv")).map { _1.split("\t").first }.sort,
+      checks: JSON.parse(File.read(File.join(out, "checks.json")))["checks"].map { _1["id"] }.sort }
+  end
+
+  def test_a_bundle_of_another_gem_version_is_made_again
+    s = sources
+    snap = s.refresh("develop")
+    old = "#{snap.bundle.delete_suffix(Tutor::BundleMaker.recipe)}00000000"
+    File.rename(snap.bundle, old)
+    state = File.join(s.dir, "state.json")
+    File.write(state, File.read(state).gsub(File.basename(snap.bundle), File.basename(old)))
+    s2 = sources
+    now = s2.refresh("develop")
+    assert_equal snap.bundle, now.bundle
+    assert File.file?(File.join(now.bundle, "rules_ja.md"))
+    refute File.exist?(old), "the old one is deleted"
+  end
+
   def test_a_request_keeps_its_snapshot_through_an_update
     s = sources
     first = s.refresh("develop")
